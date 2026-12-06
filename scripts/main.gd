@@ -5,6 +5,32 @@ const CursorScript := preload("res://scripts/chalk_cursor.gd")
 const TransitionScript := preload("res://scripts/transition_overlay.gd")
 const BlueLakeTransformScript := preload("res://scripts/blue_lake_transform.gd")
 const ChapterStateScript := preload("res://scripts/chapter_state.gd")
+const SaveGameScript := preload("res://scripts/save_game.gd")
+const PauseMenuScript := preload("res://scripts/pause_menu.gd")
+const SfxScript := preload("res://scripts/sfx.gd")
+const UI_FONT_PATH := "res://assets/fonts/cjk_system.tres"   # the system font: only a fallback now (rare characters)
+## The four "voices" of the planning note (第一章_美术与角色方向.md 7.3). Open-source stand-ins until the
+## game's own typeface exists; swap a path to try another candidate (assets/fonts/README.md).
+const FONT_SPEECH_PATH := "res://assets/fonts/candidates/LXGWWenKai-Regular.ttf"      # people talking, menus, UI
+const FONT_NARRATION_PATH := "res://assets/fonts/candidates/NotoSerifCJKsc-Light.otf"  # the museum's own label type
+const FONT_LAN_PATH := "res://assets/fonts/candidates/LXGWWenKai-Regular.ttf"          # LAN: same face, blue (chalk grain later)
+var font_speech: Font
+## S01 art (2026-11-16): the room and each exhibit as images, cut to this layout by
+## tools/art/s01_style_sample.py. Whatever moves is still drawn here, on top. Missing files: old shapes.
+const S01_ART := ["room", "photo", "map", "clocks", "eye", "eye_glass", "door", "sign", "map_print", "map_big"]
+## Where the cerebrum sits in s01_game_map_print.png (the user's own sagittal MRI), as fractions.
+const S01_MRI_BRAIN := Rect2(0.104, 0.088, 0.836, 0.775)
+var s01_art := {}
+const S02_ART := ["room", "door_wood", "door_rust", "tag"]
+var s02_art := {}
+const S04_ART := ["room_cone", "room_rod", "curtain", "apple_red", "apple_red_bitten", "apple_green", "apple_green_bitten", "twins_box", "bench", "visitor"]
+var s04_art := {}
+const S05_ART := ["room", "mural", "bucket", "bucket_over", "plinth"]
+var s05_art := {}
+var font_narration: Font
+var font_lan: Font
+## Close-ups where Graham's hand follows the mouse and a click touches (2026-11-12, user: no more WASD hand).
+const HAND_CLOSEUPS := ["photo", "narcissus", "cleaner"]
 # S01 entrance hall. From afar the wall is a face: 《观看的永恒》 and 《这不是一只眼睛》 are the eyes,
 # the "出口" sign over the door is the nose and the exit door is the mouth.
 const S01_PHOTO_RECT := Rect2(110, 215, 140, 100)
@@ -242,6 +268,9 @@ var s01_exit_route := ""              # "past" (the key) or "future" (rusted thr
 var touch_pulse_t := -1.0              # a small ring where the hand touched (E), in the close-up's own space
 var touch_pulse_at := Vector2.ZERO
 var hand_drawn_frame := -10
+var hand_inside := false                 # the mouse is over a hand close-up (the hand follows it)
+var hand_cursor_hidden := false
+var pause_menu = null                    # scripts/pause_menu.gd (ESC menu)
 var closeup_hand := Vector2(380, 352)   # Graham's hand over the photo, in the photo's own space
 # What touching the people in the photo has changed (each shows somewhere else too):
 var s01_ribbon_cut := false           # the guard cut the ribbon: a stub stays tied to the door in later eras
@@ -252,6 +281,7 @@ var s01_lamp_fixed := false           # Graham fixed the lamp in winter: the hal
 var s01_snow_out := false             # a shovelful of snow flew out of the photo onto the hall's floor
 var s01_book_open := false            # the blue book leafed through itself: a small handprint
 var hyper_textures := {}
+var hyper_photos := {}                 # real stills for the hyper-real inserts (assets/hyper_photo/<kind>.jpg)
 var closeup_xf := Transform2D.IDENTITY    # the close-up's current transform while it draws
 var s01_eye_zoom := 0.0               # in 《这不是一只眼睛》's close-up: 0 standing back .. 1 right up close (W/S)
 var s01_eyelid_seen := false
@@ -407,6 +437,10 @@ var s08_lost_time := 0.0
 var s08_shout_t := 0.0
 var s08_shout_i := 0
 var theater_reveal := -1.0         # black, then the spotlight, then the stage
+## The playtest build's title card (fades by itself, any key skips) and end card (after the stage).
+var demo_title_t := -1.0
+var demo_end_t := -1.0
+var demo_node: Node2D                 # on its own canvas layer above the dialogue and the close-ups
 var blue_lake_active := false
 var visual_mode := "Standard"
 var scene_state := "gallery"
@@ -436,7 +470,28 @@ var dialogue_more: Label             # the small "E ▸" when another line is wa
 var status_label: Label
 var mode_label: Label
 var objective_label: Label
-var interaction_hint_label: Label
+var interaction_hint_label: Label     # still holds the hint text (tests read it); never shown as words
+## 2026-11-11 (user): no "key + verb" text on screen, no objective bar, no top bar. When something can
+## be done, only the key itself shows, and it moves (E twitches, Space ripples). DEBUG_HUD brings the
+## old words back for debugging.
+const DEBUG_HUD := false
+## Name plates under the exhibits, room names, zone labels and the window/level read-out: placeholder-era
+## text, off for players (2026-11-19). Turn on to see what is what while building.
+const SHOW_LABELS := false
+var hud_debug_nodes: Array = []
+var key_glyph_node: Node2D
+var hint_anchor := Vector2.ZERO          # where the hint's key glyph sits (set with the hint)
+var glyph_key := ""                      # the key being drawn: E / SPACE / MOUSE / WASD / WS / AD
+var glyph_anchor := Vector2.ZERO
+var glyph_alpha := 0.0
+var glyph_wait := 0.0                    # a short beat before a glyph appears, so walking past things doesn't flicker
+var glyph_t := 0.0                       # time since it appeared (drives its motion)
+var glyph_close_taught := false          # "E 收起" is only shown once, and only after a while
+var glyph_move_taught := {}              # per close-up kind: the player has already moved in it
+var glyph_prev_closeup := ""
+var glyph_closeup_t := 0.0
+var glyph_dialogue_pages := 0            # the first few dialogue pages show an E; then only a breathing dot
+var glyph_idle_t := 0.0                  # how long Graham has stood still with nothing to read (movement cue)
 var chalk_cursor: Control
 var transition
 var blue_lake_transform: Control
@@ -450,7 +505,26 @@ var west_exit_body: StaticBody2D
 var interactables: Array[Dictionary] = []
 
 func _ready() -> void:
+	_load_fonts()
+	for k in S01_ART:
+		var path := "res://assets/style_sample/s01_game_%s.png" % k
+		if ResourceLoader.exists(path):
+			s01_art[k] = load(path)
+	for k in S05_ART:
+		var path5 := "res://assets/style_sample/s05_game_%s.png" % k
+		if ResourceLoader.exists(path5):
+			s05_art[k] = load(path5)
+	for k in S04_ART:
+		var path4 := "res://assets/style_sample/s04_game_%s.png" % k
+		if ResourceLoader.exists(path4):
+			s04_art[k] = load(path4)
+	for k in S02_ART:
+		var path2 := "res://assets/style_sample/s02_game_%s.png" % k
+		if ResourceLoader.exists(path2):
+			s02_art[k] = load(path2)
 	chapter_state = ChapterStateScript.new()
+	var loading: Dictionary = SaveGameScript.pending_load.duplicate()
+	SaveGameScript.pending_load = {}
 	_setup_input_map()
 	_build_ui()
 	_build_gallery()
@@ -459,25 +533,44 @@ func _ready() -> void:
 	_build_transition()
 	_build_blue_lake_transform()
 	_build_closeup_layer()
+	_build_sfx()
 	if LEGACY_PROTOTYPE_FLOW_ENABLED:
 		_show_dialogue(_t("legacy.flow.01"))
 		var tutorial_timer := get_tree().create_timer(6.0)
 		tutorial_timer.timeout.connect(_hide_tutorial)
 	else:
-		_show_dialogue(_t("s01.arrive.01"))
+		if loading.is_empty() or String(loading.get("room", "s01")) == "s01":
+			_show_dialogue(_t("s01.arrive.01"))
+		if loading.is_empty():
+			demo_title_t = 0.0
 		objective_label.text = _t("goal.s01.01")
 		chapter_state.set_blue_lake_state(&"uninitialized")
 		chapter_state.set_map_state(&"Museum_S01_Initial")
 		chapter_state.mark_story_event(&"s01_started")
 		chapter_state.set_player_goal(&"none")
+	_build_pause_menu()
+	var demo_layer := CanvasLayer.new()
+	demo_layer.layer = 50
+	add_child(demo_layer)
+	demo_node = Node2D.new()
+	demo_node.draw.connect(func(): _draw_demo_cards(demo_node))
+	demo_layer.add_child(demo_node)
+	if not loading.is_empty():
+		_apply_checkpoint.call_deferred(loading)
 
 func _process(delta: float) -> void:
 	queue_redraw()
+	if demo_node and (demo_title_t >= 0.0 or demo_end_t >= 0.0):
+		if demo_title_t >= 0.0:
+			demo_title_t += delta
+		demo_node.queue_redraw()
 	_update_dialogue_view(delta)
 	_update_chalk_hover()
 	_update_interaction_hint()
 	if dialogue_needs_e and _dlg_e_continues() and interaction_hint_label:
 		interaction_hint_label.text = _t("hint.dialogue.more")
+	_update_key_glyph(delta)
+	_update_hand_cursor()
 	_update_s01(delta)
 	_update_closeup(delta)
 	_update_s02(delta)
@@ -485,6 +578,7 @@ func _process(delta: float) -> void:
 	_update_s04(delta)
 	_update_hall(delta)
 	_update_route_transitions()
+	_update_sfx(delta)
 	if LEGACY_PROTOTYPE_FLOW_ENABLED and not blue_lake_intro_started and player and scene_state == "gallery" and player.position.distance_to(blue_lake_trigger_position) <= 125.0:
 		_start_blue_lake_intro()
 
@@ -497,7 +591,7 @@ func _setup_input_map() -> void:
 	var bindings := {
 		"move_left": [KEY_A, KEY_LEFT], "move_right": [KEY_D, KEY_RIGHT],
 		"move_up": [KEY_W, KEY_UP], "move_down": [KEY_S, KEY_DOWN],
-		"interact": [KEY_E], "blue_lake": [KEY_SPACE]
+		"interact": [KEY_E], "blue_lake": [KEY_SPACE], "cancel": [KEY_ESCAPE]
 	}
 	for action in bindings:
 		if not InputMap.has_action(action):
@@ -512,7 +606,7 @@ func _build_ui() -> void:
 	layer.name = "UI"
 	add_child(layer)
 	var background := ColorRect.new()
-	background.color = Color("#101827")
+	background.color = Color("#101827") if DEBUG_HUD else Color("#050608")   # without the HUD: a plain dark band
 	background.position = Vector2(0, 0)
 	background.size = Vector2(1152, 58)
 	layer.add_child(background)
@@ -522,21 +616,25 @@ func _build_ui() -> void:
 	title.add_theme_color_override("font_color", Color("#bfe8ff"))
 	title.add_theme_font_size_override("font_size", 20)
 	layer.add_child(title)
+	hud_debug_nodes.append(title)
 	status_label = Label.new()
 	status_label.position = Vector2(24, 70)
 	status_label.add_theme_color_override("font_color", Color("#d9e6f2"))
 	status_label.add_theme_font_size_override("font_size", 16)
 	layer.add_child(status_label)
+	hud_debug_nodes.append(status_label)
 	mode_label = Label.new()
 	mode_label.position = Vector2(850, 12)
 	mode_label.add_theme_color_override("font_color", Color("#ffffff"))
 	mode_label.add_theme_font_size_override("font_size", 16)
 	layer.add_child(mode_label)
+	hud_debug_nodes.append(mode_label)
 	objective_label = Label.new()
 	objective_label.position = Vector2(24, 608)
 	objective_label.add_theme_color_override("font_color", Color("#b3c4d6"))
 	objective_label.text = _t("goal.s01.02")
 	layer.add_child(objective_label)
+	hud_debug_nodes.append(objective_label)
 	interaction_hint_label = Label.new()
 	interaction_hint_label.position = Vector2.ZERO
 	interaction_hint_label.add_theme_color_override("font_color", Color("#dff5ff"))
@@ -546,6 +644,8 @@ func _build_ui() -> void:
 	interaction_hint_label.add_theme_font_size_override("font_size", 15)
 	interaction_hint_label.text = _t("hint.general.01")
 	interaction_hint_label.hide()
+	if not DEBUG_HUD:
+		interaction_hint_label.self_modulate = Color(1, 1, 1, 0)   # keeps its text and visible flag, shows nothing
 	layer.add_child(interaction_hint_label)
 	dialogue_label = Label.new()
 	dialogue_label.position = Vector2(230, 505)
@@ -577,7 +677,15 @@ func _build_ui() -> void:
 	dialogue_more.add_theme_font_size_override("font_size", 13)
 	dialogue_more.add_theme_color_override("font_color", Color(1, 1, 1, 0.6))
 	dialogue_more.visible = false
+	if not DEBUG_HUD:
+		dialogue_more.self_modulate = Color(1, 1, 1, 0)   # drawn as a glyph / dot by _draw_key_glyphs
 	layer.add_child(dialogue_more)
+	for node in hud_debug_nodes:
+		node.visible = DEBUG_HUD
+	key_glyph_node = Node2D.new()
+	key_glyph_node.name = "KeyGlyphs"
+	layer.add_child(key_glyph_node)
+	key_glyph_node.draw.connect(_draw_key_glyphs)
 	_update_ui()
 
 func _build_gallery() -> void:
@@ -669,12 +777,15 @@ func _draw() -> void:
 func _draw_gallery(room: Node2D) -> void:
 	if scene_state != "gallery":
 		return
-	draw_rect(Rect2(0, 58, 1152, 590), Color("#202b3a"))
-	draw_rect(Rect2(62, 120, 980, 408), Color("#344354"))
-	draw_rect(Rect2(84, 140, 936, 368), Color("#2b3747"))
-	# Floor: Graham walks here, below the hung exhibits (player.ground_top keeps her off the wall).
-	draw_rect(Rect2(84, 372, 936, 136), Color("#333f4c"))
-	draw_rect(Rect2(1085, 112, 26, 408), Color("#202c3a"), true)
+	if s01_active and _s01_art_on():
+		draw_texture_rect(s01_art["room"], Rect2(0, 0, 1152, 648), false)
+	else:
+		draw_rect(Rect2(0, 58, 1152, 590), Color("#202b3a"))
+		draw_rect(Rect2(62, 120, 980, 408), Color("#344354"))
+		draw_rect(Rect2(84, 140, 936, 368), Color("#2b3747"))
+		# Floor: Graham walks here, below the hung exhibits (player.ground_top keeps her off the wall).
+		draw_rect(Rect2(84, 372, 936, 136), Color("#333f4c"))
+		draw_rect(Rect2(1085, 112, 26, 408), Color("#202c3a"), true)
 	if LEGACY_PROTOTYPE_FLOW_ENABLED:
 		draw_string(ThemeDB.fallback_font, Vector2(108, 175), "镜子展厅", HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Color("#98aabd"))
 		draw_string(ThemeDB.fallback_font, Vector2(610, 175), "画作展厅", HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Color("#98aabd"))
@@ -722,20 +833,23 @@ func _draw_gallery(room: Node2D) -> void:
 func _draw_s01_gallery() -> void:
 	# The entrance hall is the warm, old end of the gallery (plan B: warm and worn at the
 	# entrance, colder and emptier deeper in). Ceiling lights, a runner carpet.
-	draw_rect(Rect2(84, 140, 936, 232), Color(0.32, 0.24, 0.16, 0.55), true)
-	draw_rect(Rect2(84, 372, 936, 136), Color(0.26, 0.19, 0.13, 0.6), true)
-	draw_rect(Rect2(120, 404, 880, 66), Color("#5e2a26"), true)
-	draw_rect(Rect2(126, 409, 868, 56), Color("#c19a5b"), false, 2.0)
-	for x in [180.0, 310.0, 525.0, 910.0]:
-		draw_rect(Rect2(x - 10.0, 142, 20, 7), Color("#b9a27a"), true)
-		draw_colored_polygon(PackedVector2Array([Vector2(x - 6.0, 149), Vector2(x + 6.0, 149), Vector2(x + 70.0, 330), Vector2(x - 70.0, 330)]), Color(1.0, 0.86, 0.6, 0.05))
-	draw_string(ThemeDB.fallback_font, Vector2(116, 175), _t("sign.s01.01"), HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Color("#d8c7a8"))
+	var art := _s01_art_on()
+	if not art:
+		draw_rect(Rect2(84, 140, 936, 232), Color(0.32, 0.24, 0.16, 0.55), true)
+		draw_rect(Rect2(84, 372, 936, 136), Color(0.26, 0.19, 0.13, 0.6), true)
+		draw_rect(Rect2(120, 404, 880, 66), Color("#5e2a26"), true)
+		draw_rect(Rect2(126, 409, 868, 56), Color("#c19a5b"), false, 2.0)
+		for x in [180.0, 310.0, 525.0, 910.0]:
+			draw_rect(Rect2(x - 10.0, 142, 20, 7), Color("#b9a27a"), true)
+			draw_colored_polygon(PackedVector2Array([Vector2(x - 6.0, 149), Vector2(x + 6.0, 149), Vector2(x + 70.0, 330), Vector2(x - 70.0, 330)]), Color(1.0, 0.86, 0.6, 0.05))
+		draw_string(ThemeDB.fallback_font, Vector2(116, 175), _t("sign.s01.01"), HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Color("#d8c7a8"))
 	_draw_s01_photo()
 	_draw_s01_map()
 	_draw_s01_clocks()
 	_draw_s01_door()
 	_draw_s01_not_an_eye()
-	draw_string(ThemeDB.fallback_font, Vector2(112, 492), _t("sign.s01.02"), HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color("#a8957a"))
+	if not art:
+		draw_string(ThemeDB.fallback_font, Vector2(112, 492), _t("sign.s01.02"), HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color("#a8957a"))
 	# The shovelful of snow that flew out of the winter photo: it lies by the carpet and does not melt.
 	if s01_snow_out:
 		for b in [[Vector2(196, 400), 14.0], [Vector2(212, 403), 10.0], [Vector2(184, 404), 8.0]]:
@@ -759,6 +873,14 @@ func _draw_s01_figure(at: Vector2, body: Color, scale_factor: float = 1.0) -> vo
 
 func _draw_s01_photo() -> void:
 	var r := S01_PHOTO_RECT
+	if s01_era == 1 and _s01_art_draw("photo", r):
+		# what changes in the winter photo: the lamp over the door, once Graham has fixed it
+		if s01_lamp_fixed:
+			draw_circle(r.position + Vector2(70, 40), 4.0, Color(1.0, 0.92, 0.6, 0.75))
+		if s01_ribbon_cut:
+			draw_line(r.position + Vector2(71, 45), r.position + Vector2(71, 49), Color("#b2433a"), 1.2)
+		if SHOW_LABELS: draw_string(ThemeDB.fallback_font, Vector2(r.position.x + 2, 340), _t("sign.s01.03"), HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color("#e8dfc8"))
+		return
 	draw_rect(r, Color("#c9ae78"), true)
 	var inner := r.grow(-8.0)
 	var tone: Color = [Color("#8a7350"), Color("#a9bac4"), Color("#5f6466")][s01_era]
@@ -826,7 +948,7 @@ func _draw_s01_photo() -> void:
 			draw_rect(Rect2(Vector2(inner.position.x + 26.0, floor_y - 3.0), Vector2(8, 3)), Color("#f4f6f8"), true)
 	if s01_ribbon_cut and s01_era > 0:
 		draw_line(door.end - Vector2(4, 18), door.end - Vector2(3, 10), Color("#b2433a"), 1.5)
-	draw_string(ThemeDB.fallback_font, Vector2(r.position.x + 2, 340), _t("sign.s01.03"), HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color("#e8dfc8"))
+	if SHOW_LABELS: draw_string(ThemeDB.fallback_font, Vector2(r.position.x + 2, 340), _t("sign.s01.03"), HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color("#e8dfc8"))
 
 ## Blue Lake hides in every chapter as something white-and-blue that can become something else.
 ## In the S01 photo: a blue-eyed girl (opening day), a white bear (winter), a blue book (years later).
@@ -854,13 +976,14 @@ func _draw_s01_blue_lake_trace(at: Vector2, form: int) -> void:
 
 func _draw_s01_map() -> void:
 	var r := S01_MAP_RECT
-	draw_rect(r, Color("#8a6f4a"), true)
-	draw_rect(r.grow(-4.0), Color("#d8cfb5"), true)
+	if not _s01_art_draw("map", r):
+		draw_rect(r, Color("#8a6f4a"), true)
+		draw_rect(r.grow(-4.0), Color("#d8cfb5"), true)
 	# The Truth Community seen from above, shaped like a brain; "you are here" at the back of the head.
 	# Whatever was drawn in the close-up shows here too: the chalk line, where the red dot stopped,
 	# and later the key-shaped blank where the key came off the paper.
 	_s01_draw_map_on(self, S01_MAZE_ROOM_AREA, false)
-	draw_string(ThemeDB.fallback_font, Vector2(r.position.x + 2, 340), _t("sign.s01.04"), HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color("#e8dfc8"))
+	if SHOW_LABELS: draw_string(ThemeDB.fallback_font, Vector2(r.position.x + 2, 340), _t("sign.s01.04"), HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color("#e8dfc8"))
 
 ## The clock-eyes. Each painting keeps the photo's era: warm, snowing, or grey with dust.
 func _draw_s01_clock_eye(center: Vector2, turns: int, melt: int) -> void:
@@ -881,14 +1004,17 @@ func _draw_s01_clock_eye(center: Vector2, turns: int, melt: int) -> void:
 
 func _draw_s01_clocks() -> void:
 	var r := S01_CLOCKS_RECT
-	draw_rect(r, Color("#c7a56f"), true)
 	var inner := r.grow(-8.0)
-	var bg: Color = S01_CLOCK_SKY[s01_era]
-	var ground: Color = S01_CLOCK_GROUND[s01_era]
-	draw_rect(inner, bg, true)
-	draw_rect(Rect2(inner.position.x, inner.end.y - 26.0, inner.size.x, 26.0), ground, true)
-	draw_line(Vector2(inner.position.x + 60, inner.end.y - 26), Vector2(inner.position.x + 120, inner.position.y + 30), Color("#4f5d60"), 5.0)
-	if s01_era == 1:
+	if s01_era == 1 and _s01_art_draw("clocks", r):
+		pass   # the winter painting (frost included) is the image; the eyes are drawn on it below
+	else:
+		draw_rect(r, Color("#c7a56f"), true)
+		var bg: Color = S01_CLOCK_SKY[s01_era]
+		var ground: Color = S01_CLOCK_GROUND[s01_era]
+		draw_rect(inner, bg, true)
+		draw_rect(Rect2(inner.position.x, inner.end.y - 26.0, inner.size.x, 26.0), ground, true)
+		draw_line(Vector2(inner.position.x + 60, inner.end.y - 26), Vector2(inner.position.x + 120, inner.position.y + 30), Color("#4f5d60"), 5.0)
+	if s01_era == 1 and not s01_art.has("clocks"):
 		for corner in [inner.position, Vector2(inner.end.x, inner.position.y)]:
 			for k in range(3):
 				var dir: Vector2 = (inner.get_center() - corner).normalized().rotated((k - 1) * 0.35)
@@ -908,19 +1034,24 @@ func _draw_s01_clocks() -> void:
 		draw_set_transform(Vector2.ZERO)
 	if s01_restorer_dab:
 		draw_line(r.position + Vector2(4, r.size.y - 4), r.position + Vector2(26, r.size.y - 7), Color(0.85, 0.13, 0.16, 0.95), 3.0)
-	draw_string(ThemeDB.fallback_font, Vector2(r.position.x + 44, 318), _t("sign.s01.05"), HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color("#e8dfc8"))
+	if SHOW_LABELS: draw_string(ThemeDB.fallback_font, Vector2(r.position.x + 44, 318), _t("sign.s01.05"), HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color("#e8dfc8"))
 
 func _s01_left_turns(era: int) -> int:
 	return -(1 - era) if era <= 1 else 0
 
 func _draw_s01_door() -> void:
 	var r := S01_DOOR_RECT
-	draw_rect(r, Color("#445866"), true)
 	var inner := r.grow_individual(-8, -8, -8, 0)
-	if s01_gate_open:
+	if _s01_art_draw("door", r):
+		if s01_gate_open:
+			draw_rect(inner, Color("#0e1620"), true)
+			draw_colored_polygon(PackedVector2Array([inner.position + Vector2(0, inner.size.y), inner.end, inner.end + Vector2(18, 40), Vector2(inner.position.x - 18.0, inner.end.y + 40.0)]), Color(0.75, 0.85, 0.95, 0.10))
+	elif s01_gate_open:
+		draw_rect(r, Color("#445866"), true)
 		draw_rect(inner, Color("#0e1620"), true)
 		draw_colored_polygon(PackedVector2Array([inner.position + Vector2(0, inner.size.y), inner.end, inner.end + Vector2(18, 40), Vector2(inner.position.x - 18.0, inner.end.y + 40.0)]), Color(0.75, 0.85, 0.95, 0.10))
 	else:
+		draw_rect(r, Color("#445866"), true)
 		draw_rect(inner, Color("#1c2934"), true)
 		draw_circle(Vector2(inner.end.x - 8.0, inner.get_center().y + 6.0), 3.5, Color("#d9c997"))
 	if s01_melt >= 2:
@@ -959,13 +1090,18 @@ func _draw_s01_sign() -> void:
 	draw_circle(s, 18.0, Color(0.35, 1.0, 0.55, glow))
 	for cx in [-12.0, 12.0]:
 		draw_line(s + Vector2(cx, -14), s + Vector2(cx, -8), Color("#8d7b5c"), 1.5)
+	if s01_art.has("sign"):
+		draw_texture_rect(s01_art["sign"], Rect2(s - Vector2(16, 8), Vector2(32, 16)), false, Color(1, 1, 1) if s01_era == 0 else Color(0.82, 0.86, 0.82))
+		return
 	draw_rect(Rect2(s - Vector2(16, 8), Vector2(32, 16)), Color("#3fdc7a") if s01_era == 0 else Color("#2fae5f"), true)
 	draw_string(font, s + Vector2(-11, 5), _t("sign.s01.06"), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color.WHITE)
 
 func _draw_s01_not_an_eye() -> void:
 	var r := S01_EYE_RECT
-	draw_rect(r, Color("#c7a56f"), true)
-	draw_rect(r.grow(-8.0), Color("#777f78"), true)
+	var art := _s01_art_draw("eye", r)
+	if not art:
+		draw_rect(r, Color("#c7a56f"), true)
+		draw_rect(r.grow(-8.0), Color("#777f78"), true)
 	var c := S01_EYE_CENTER
 	if s01_eyelid_closed:
 		draw_line(c + Vector2(-34, 0), c + Vector2(34, 0), Color("#2b2b2b"), 2.0)
@@ -977,10 +1113,16 @@ func _draw_s01_not_an_eye() -> void:
 		# It follows Graham; when she is stuck it looks at what she has missed.
 		var to := s01_eye_look - c
 		var pupil := c + to.normalized() * minf(to.length() * 0.06, 13.0) * Vector2(1.0, 0.55) if to.length() > 0.1 else c
-		draw_circle(pupil, 10.0, Color("#55718a"))
+		# grey-green with the art: blue is kept for LAN alone
+		draw_circle(pupil, 10.0, Color("#6f7d6c") if art else Color("#55718a"))
 		draw_circle(pupil, 4.5, Color("#151a1f"))
-	draw_string(ThemeDB.fallback_font, Vector2(r.position.x + 22, r.end.y - 14), _t("sign.s01.07"), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color("#e8e2d0"))
-	draw_string(ThemeDB.fallback_font, Vector2(r.position.x - 6, 318), _t("sign.s01.08"), HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color("#e8dfc8"))
+	if art:
+		# the cornea is a real convex glass over the painting; it does not move with the eye
+		if s01_art.has("eye_glass"):
+			draw_texture_rect(s01_art["eye_glass"], Rect2(c - Vector2(32, 32), Vector2(64, 64)), false)
+	else:
+		draw_string(ThemeDB.fallback_font, Vector2(r.position.x + 22, r.end.y - 14), _t("sign.s01.07"), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color("#e8e2d0"))
+	if SHOW_LABELS: draw_string(ThemeDB.fallback_font, Vector2(r.position.x - 6, 318), _t("sign.s01.08"), HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color("#e8dfc8"))
 
 ## --- The map, drawn on any canvas (the small one on the wall, or the close-up) -----------------
 func _s01_maze_pos(n: Vector2i, area: Rect2) -> Vector2:
@@ -1019,15 +1161,25 @@ func _s01_draw_map_on(ci: CanvasItem, area: Rect2, big: bool) -> void:
 		var wob := 1.0 + 0.035 * sin(a * 9.0)
 		outline.append(center + Vector2(cos(a) * (area.size.x * 0.5 + cell.x * 0.95) * wob, sin(a) * (area.size.y * 0.5 + cell.y * 0.95) * wob))
 	var back := center + Vector2(area.size.x * 0.36, area.size.y * 0.52)
-	if big:
+	var mri: bool = s01_art.has("map_print")
+	if mri:
+		# printed from a real sagittal scan, facing left: the back of the head is "你在这里",
+		# the forehead is 出口, and the eye sits just under it. The maze's grooves run over its folds.
+		var box := area.grow_individual(cell.x * 0.5, cell.y * 0.5, cell.x * 0.5, cell.y * 0.5)
+		var tex_size := Vector2(box.size.x / S01_MRI_BRAIN.size.x, box.size.y / S01_MRI_BRAIN.size.y)
+		var tex_pos := box.position - Vector2(S01_MRI_BRAIN.position.x * tex_size.x, S01_MRI_BRAIN.position.y * tex_size.y)
+		ci.draw_texture_rect(s01_art["map_print"], Rect2(tex_pos, tex_size), false)
+	if big and not mri:
 		var lobe := _s01_ring(back, cell.x * 1.6, cell.y * 1.0, 24)
 		lobe.remove_at(lobe.size() - 1)
 		ci.draw_colored_polygon(lobe, Color("#d8ccaa"))
 		ci.draw_polyline(_s01_ring(back, cell.x * 1.6, cell.y * 1.0, 24), ink, 2.0)
-	ci.draw_colored_polygon(outline, Color("#e6dcc0"))
-	var closed := outline.duplicate()
-	closed.append(outline[0])
-	ci.draw_polyline(closed, ink, 3.0 if big else 1.5)
+	if not mri:
+		# on the real paper (S01 art) the small map is printed ink only: the paper shows through
+		ci.draw_colored_polygon(outline, Color("#e6dcc0") if big or not _s01_art_on() else Color(0.92, 0.87, 0.74, 0.35))
+		var closed := outline.duplicate()
+		closed.append(outline[0])
+		ci.draw_polyline(closed, ink, 3.0 if big else 1.5)
 	# The sulci: the maze's grooves.
 	var groove_w := cell.y * 0.42 if big else 1.4
 	for node in s01_maze_adj:
@@ -1576,28 +1728,200 @@ func _draw_closeup_girl(cv: CanvasItem, head: Vector2) -> void:
 			fade = (1.0 - closeup_anim_t) / 0.15
 		cv.draw_rect(Rect2(hand + Vector2(-2, -7), Vector2(4, 11)), Color(1, 1, 1, fade), true)
 
-## Graham's hand over the photo (big close-up): her sleeve comes in from the bottom edge.
-func _draw_closeup_hand(cv: CanvasItem, bottom: float = 460.0) -> void:
+## Graham's hand in the big close-ups (photo, 《那喀索斯》, the cleaner): only the hand, pointing, the
+## fingertip exactly where the mouse is. Over something it can touch, the finger twitches (the same
+## pulse as the E keycap). No sleeve or arm (2026-11-12, user).
+func _draw_closeup_hand(cv: CanvasItem, _bottom: float = 460.0) -> void:
 	if closeup_anim == "chalk":
 		return
-	var h := closeup_hand
-	var sleeve := Color("#4b79a8")
-	var skin := Color("#f2c6a0")
-	cv.draw_colored_polygon(PackedVector2Array([h + Vector2(-9, 14), h + Vector2(9, 14), h + Vector2(16, bottom - h.y), h + Vector2(-16, bottom - h.y)]), Color(sleeve, 0.9))
-	cv.draw_circle(h + Vector2(0, 6), 9.0, skin)
-	cv.draw_line(h + Vector2(-2, 2), h + Vector2(-1, -10), skin, 4.0)
-	for f in [Vector2(-7, 0), Vector2(5, -2), Vector2(9, 4)]:
-		cv.draw_line(h + Vector2(f.x * 0.6, 4), h + f, skin, 3.5)
-	cv.draw_circle(h + Vector2(-1, -10), 2.0, skin.darkened(0.15))
+	var tip := closeup_hand
+	var over := closeup_anim == "" and _hand_spot_here()
+	if over:
+		var tw := _glyph_twitch(Time.get_ticks_msec() * 0.001, 1.7, 3.5)
+		tip += Vector2(tw.x * 0.4, tw.y)
+	_hand_shape(cv, tip + Vector2(3, 5), Color(0, 0, 0, 0.22), 0.0)
+	_hand_shape(cv, tip, Color("#4a2f22"), 1.6)
+	_hand_shape(cv, tip, Color("#f2c6a0") if not over else Color("#f8d2ae"), 0.0)
+	cv.draw_arc(tip + Vector2(0, 1.2), 1.8, PI * 1.1, PI * 1.9, 6, Color(1, 1, 1, 0.55), 1.0)   # nail
 	hand_drawn_frame = Engine.get_process_frames()
 	if touch_pulse_t >= 0.0 and touch_pulse_t < 0.28:
 		var g := touch_pulse_t / 0.28
-		cv.draw_arc(touch_pulse_at + Vector2(-1, -10), 6.0 + 22.0 * (1.0 - pow(1.0 - g, 2.0)), 0.0, TAU, 28, Color(1, 1, 1, 0.6 * (1.0 - g)), 1.5)
+		cv.draw_arc(touch_pulse_at, 6.0 + 22.0 * (1.0 - pow(1.0 - g, 2.0)), 0.0, TAU, 28, Color(1, 1, 1, 0.6 * (1.0 - g)), 1.5)
+
+## One pass of the pointing hand, fingertip at `o`. `grow` > 0 draws a slightly bigger silhouette (outline).
+func _hand_shape(cv: CanvasItem, o: Vector2, col: Color, grow: float) -> void:
+	# index finger
+	cv.draw_line(o + Vector2(0, 2), o + Vector2(0, 17), col, 6.5 + grow * 2.0)
+	cv.draw_circle(o + Vector2(0, 2.5), 3.25 + grow, col)
+	# palm with the other three fingers curled in
+	var palm := PackedVector2Array([o + Vector2(-9, 15), o + Vector2(4, 13), o + Vector2(11, 16), o + Vector2(12, 26),
+		o + Vector2(8, 35), o + Vector2(-5, 36), o + Vector2(-10, 28)])
+	if grow > 0.0:
+		var c := o + Vector2(1, 25)
+		for i in range(palm.size()):
+			palm[i] = c + (palm[i] - c) * (1.0 + grow / 10.0)
+	cv.draw_colored_polygon(palm, col)
+	for k in [Vector2(5, 16.5), Vector2(9, 19.5), Vector2(10.5, 24)]:
+		cv.draw_circle(o + k, 3.4 + grow, col)
+	# thumb
+	cv.draw_line(o + Vector2(-8, 27), o + Vector2(-13, 18), col, 5.0 + grow * 2.0)
+	cv.draw_circle(o + Vector2(-13, 18), 2.5 + grow, col)
+
+func _hand_spot_here() -> bool:
+	match closeup:
+		"photo":
+			return _s01_photo_spot_at(closeup_hand) != ""
+		"narcissus":
+			return _narc_spot_at(closeup_hand) != ""
+		"cleaner":
+			return _cleaner_spot(closeup_hand) != ""
+	return false
+
+## Over a hand close-up the hand IS the pointer: the system arrow and the chalk cursor are hidden
+## there, checked every frame (story beats inside close-ups call chalk_cursor.set_active(), which
+## shows the arrow again). Off the close-up (to click outside and close it) the arrow comes back.
+func _update_hand_cursor() -> void:
+	if closeup == "":
+		hand_inside = false
+	var want := closeup in HAND_CLOSEUPS and closeup_t >= 1.0 and not closeup_closing and hand_inside and dialogue_needs_e
+	if want:
+		if Input.mouse_mode != Input.MOUSE_MODE_HIDDEN:
+			Input.set_mouse_mode(Input.MOUSE_MODE_HIDDEN)
+		if chalk_cursor and chalk_cursor.visible:
+			chalk_cursor.visible = false
+	elif hand_cursor_hidden:
+		# give the pointer back: the chalk if it is out, the arrow otherwise
+		var chalk_on := chalk_cursor != null and bool(chalk_cursor.get("active"))
+		if chalk_cursor:
+			chalk_cursor.visible = chalk_on
+		Input.set_mouse_mode(Input.MOUSE_MODE_HIDDEN if chalk_on else Input.MOUSE_MODE_VISIBLE)
+	hand_cursor_hidden = want
+
+## --- ESC menu and saves (2026-11-12, user) -------------------------------------------------------
+func _build_pause_menu() -> void:
+	pause_menu = PauseMenuScript.new()
+	pause_menu.name = "PauseMenu"
+	add_child(pause_menu)
+	pause_menu.setup({"resume": _t("menu.resume"), "save": _t("menu.save"), "load": _t("menu.load"), "chapters": _t("menu.chapters"), "quit": _t("menu.quit")})
+	pause_menu.resume_requested.connect(_on_menu_resume)
+	pause_menu.save_requested.connect(_on_menu_save)
+	pause_menu.load_requested.connect(_on_menu_load)
+	pause_menu.quit_requested.connect(_on_menu_quit)
+	pause_menu.chapters_requested.connect(_on_menu_chapters)
+	for b in pause_menu.buttons:
+		b.focus_entered.connect(_sfx_menu_move)
+		b.pressed.connect(_sfx_menu_confirm)
+
+func _open_pause_menu() -> void:
+	if not pause_menu or pause_menu.visible:
+		return
+	get_tree().paused = true
+	pause_menu.open(SaveGameScript.exists())
+
+func _on_menu_resume() -> void:
+	pause_menu.close()
+	get_tree().paused = false
+
+func _on_menu_save() -> void:
+	var ok: bool = SaveGameScript.write(_current_checkpoint())
+	pause_menu.set_note(_t("menu.saved") if ok else _t("menu.save_failed"), SaveGameScript.exists())
+
+func _on_menu_load() -> void:
+	var data: Dictionary = SaveGameScript.read()
+	if data.is_empty():
+		return
+	SaveGameScript.pending_load = data
+	get_tree().paused = false
+	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+	get_tree().reload_current_scene()
+
+func _on_menu_chapters() -> void:
+	get_tree().paused = false
+	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+	get_tree().change_scene_to_file("res://scenes/start/chapter_select.tscn")
+
+func _on_menu_quit() -> void:
+	get_tree().quit()
+
+## Which room to come back to. S08 (the chase) comes back to S07 (just before taking the sensor).
+func _current_checkpoint() -> Dictionary:
+	var room := "s01"
+	if s07_active or s08_active:
+		room = "s07"
+	elif s06_active:
+		room = "s06"
+	elif s05_active:
+		room = "s05"
+	elif s04_active:
+		room = "s04"
+	elif s03_active:
+		room = "s03"
+	elif s02_active:
+		room = "s02"
+	return {"room": room, "route": s01_exit_route}
+
+## Starts a room the same way the tests do (tests/test_s0x_*.gd set-ups).
+func _apply_checkpoint(data: Dictionary) -> void:
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var room := String(data.get("room", "s01"))
+	if room == "s01":
+		return
+	var order := ["s02", "s03", "s04", "s05", "s06", "s07"]
+	var reach := order.find(room)
+	if reach < 0:
+		return
+	var route := String(data.get("route", ""))
+	s01_exit_route = route if route != "" else "past"
+	s01_gate_open = true
+	s01_completion_started = true
+	gate_body.collision_layer = 0
+	# every room before this one counts as done
+	var done := [ChapterState.Slice.S01_ENTER, ChapterState.Slice.S02_LOST, ChapterState.Slice.S03_MIRROR,
+		ChapterState.Slice.S04_VISITOR, ChapterState.Slice.S05_WINDOW, ChapterState.Slice.S06_PLATFORM]
+	var n_done := reach + 1
+	for i in range(n_done):
+		chapter_state.complete_slice(done[i])
+	match room:
+		"s02":
+			_enter_s02_after_s01()
+		"s03":
+			s01_active = false
+			player.position.x = 190.0
+			_enter_s03_after_s02()
+		"s04":
+			s01_active = false
+			west_exit_body.collision_layer = 0
+			_enter_s04_after_s03()
+		"s05":
+			s01_active = false
+			west_exit_body.collision_layer = 0
+			player.position.x = 590.0
+			_enter_s05_after_s04()
+		"s06", "s07":
+			s01_active = false
+			west_exit_body.collision_layer = 0
+			_enter_s06_after_s05()
+			if room == "s07":
+				await get_tree().process_frame
+				await get_tree().process_frame
+				s06_lamp_on = true
+				for piece in S06_PIECES:
+					s06_pieces[piece] = _s06_piece_target(piece)
+				s06_shadow_done = true
+				s06_case_clean = true
+				s06_sensor_revealed = true
+				s05_lines = []
+				s06_finish_pending = false
+				_enter_s07_after_s06()
 
 func _draw_closeup_map(cv: CanvasItem, sz: Vector2) -> void:
 	var font := ThemeDB.fallback_font
-	cv.draw_rect(Rect2(Vector2.ZERO, sz), Color("#8a6f4a"), true)
-	cv.draw_rect(Rect2(Vector2(12, 12), sz - Vector2(24, 24)), Color("#d8cfb5"), true)
+	if s01_art.has("map_big"):
+		cv.draw_texture_rect(s01_art["map_big"], Rect2(Vector2.ZERO, sz), false)
+	else:
+		cv.draw_rect(Rect2(Vector2.ZERO, sz), Color("#8a6f4a"), true)
+		cv.draw_rect(Rect2(Vector2(12, 12), sz - Vector2(24, 24)), Color("#d8cfb5"), true)
 	cv.draw_string(font, Vector2(30, 46), _t("sign.s01.10"), HORIZONTAL_ALIGNMENT_LEFT, -1, 20, Color("#6b5a44"))
 	_s01_draw_map_on(cv, S01_MAZE_BIG_AREA, true)
 	if s07_active and s07_room == "s01" and not s07_found.get("s01", true):
@@ -1863,6 +2187,10 @@ func _s01_hyper_now() -> Array:
 func _hyper_texture(kind: String) -> Texture2D:
 	if hyper_textures.has(kind):
 		return hyper_textures[kind]
+	var drawn := "res://assets/style_sample/hyper_%s.png" % kind
+	if ResourceLoader.exists(drawn):
+		hyper_textures[kind] = load(drawn)
+		return hyper_textures[kind]
 	var w := 160
 	var h := 110
 	var img := Image.create_empty(w, h, false, Image.FORMAT_RGB8)
@@ -1942,6 +2270,23 @@ func _hyper_veins(cv: CanvasItem, area: Rect2, center: Vector2, count: int, seed
 			line.append(p)
 		cv.draw_polyline(line, Color(0.72, 0.12, 0.14, alpha), rng.randf_range(1.0, 2.6))
 
+## The real still for an insert (AI-made, VHS look: tools/art/vhs_filter.py), or null if there is none yet.
+func _hyper_photo(kind: String) -> Texture2D:
+	if hyper_photos.has(kind):
+		return hyper_photos[kind]
+	var path := "res://assets/hyper_photo/%s.jpg" % kind
+	var tex: Texture2D = load(path) if ResourceLoader.exists(path) else null
+	hyper_photos[kind] = tex
+	return tex
+
+## Hard cut to the still, cropped to the insert frame, with a slow push-in while it is up.
+func _draw_hyper_photo(cv: CanvasItem, tex: Texture2D, r: Rect2, p: float) -> void:
+	var ts := tex.get_size()
+	var want := r.size.x / r.size.y
+	var src_size := Vector2(minf(ts.x, ts.y * want), minf(ts.y, ts.x / want))
+	src_size /= 1.0 + 0.06 * clampf(p, 0.0, 1.0)
+	cv.draw_texture_rect_region(tex, r, Rect2((ts - src_size) * 0.5, src_size))
+
 func _draw_hyperreal(cv: CanvasItem) -> void:
 	# After the eyelid has shut, the whole screen is black until the gallery's darkness takes over.
 	if closeup_anim == "eyelid" and closeup_anim_t > 0.86:
@@ -1954,6 +2299,11 @@ func _draw_hyperreal(cv: CanvasItem) -> void:
 	var p: float = now[1]
 	var r := HYPER_RECT
 	cv.draw_rect(Rect2(0, 58, 1152, 590), Color(0, 0, 0, 0.92), true)
+	# A real still, when there is one, replaces the drawn placeholder (no placeholder label).
+	var photo: Texture2D = _hyper_photo(kind)
+	if photo:
+		_draw_hyper_photo(cv, photo, r, p)
+		return
 	var label := ""
 	match kind:
 		"eyelid":
@@ -3258,14 +3608,16 @@ func _draw_s02_hall() -> void:
 
 ## The darkness, drawn in strips so that Blue Lake, riding the belt, carries a little light with it.
 func _draw_s02_dark_overlay(dark: float) -> void:
+	var full := s02_art.has("room")
+	var area := Rect2(0, 58, 1152, 590) if full else Rect2(84, 140, 936, 368)
 	if not s03_ride_active:
-		draw_rect(Rect2(84, 140, 936, 368), Color(0.02, 0.03, 0.05, dark), true)
+		draw_rect(area, Color(0.02, 0.03, 0.05, dark), true)
 		return
-	var x := 84.0
-	while x < 1020.0:
+	var x := area.position.x
+	while x < area.end.x:
 		var d := absf(x + 6.0 - s03_ride_x)
 		var a := dark * clampf((d - 40.0) / 90.0, 0.25, 1.0)
-		draw_rect(Rect2(x, 140, 12.6, 368), Color(0.02, 0.03, 0.05, a), true)
+		draw_rect(Rect2(x, area.position.y, 12.6, area.size.y), Color(0.02, 0.03, 0.05, a), true)
 		x += 12.0
 
 ## The lit room. `pov` draws it the way Venus sees it (used inside her view).
@@ -3277,20 +3629,24 @@ func _draw_s02_room(t: float, _pov: bool) -> void:
 	var cold_wall := Color("#2c3b47")
 	var warm_floor := Color("#3a2c22")
 	var cold_floor := Color("#222c34")
-	var steps := 24
-	var w := (right - left) / steps
-	for i in range(steps):
-		var x0 := left + i * w
-		var k := _s02_k(x0 + w * 0.5, blend)
-		draw_rect(Rect2(x0, 140, w + 0.6, 232), warm_wall.lerp(cold_wall, k), true)
-		draw_rect(Rect2(x0, 372, w + 0.6, 136), warm_floor.lerp(cold_floor, k), true)
-	for x in range(int(left) + 6, int(S02_AXIS_X + blend), 12):
-		draw_line(Vector2(x, 140), Vector2(x, 372), Color(1.0, 0.85, 0.6, 0.06 * (1.0 - _s02_k(x, blend))), 1.0)
-	for x in range(int(S02_AXIS_X - blend), int(right), 26):
-		draw_line(Vector2(x, 140), Vector2(x, 372), Color(0.8, 0.9, 1.0, 0.18 * _s02_k(x, blend)), 1.0)
-		for y in range(152, 372, 26):
-			draw_line(Vector2(x, y), Vector2(x + 26, y), Color(0.8, 0.9, 1.0, 0.18 * _s02_k(x + 13, blend)), 1.0)
-	draw_string(ThemeDB.fallback_font, Vector2(116, 175), _t("sign.s02.08"), HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Color("#d8c7a8"))
+	if s02_art.has("room"):
+		# the room as an image (tools/art/s01_style_sample.py, build_s02_game): wallpaper | tile
+		draw_texture_rect(s02_art["room"], Rect2(0, 0, 1152, 648), false)
+	else:
+		var steps := 24
+		var w := (right - left) / steps
+		for i in range(steps):
+			var x0 := left + i * w
+			var k := _s02_k(x0 + w * 0.5, blend)
+			draw_rect(Rect2(x0, 140, w + 0.6, 232), warm_wall.lerp(cold_wall, k), true)
+			draw_rect(Rect2(x0, 372, w + 0.6, 136), warm_floor.lerp(cold_floor, k), true)
+		for x in range(int(left) + 6, int(S02_AXIS_X + blend), 12):
+			draw_line(Vector2(x, 140), Vector2(x, 372), Color(1.0, 0.85, 0.6, 0.06 * (1.0 - _s02_k(x, blend))), 1.0)
+		for x in range(int(S02_AXIS_X - blend), int(right), 26):
+			draw_line(Vector2(x, 140), Vector2(x, 372), Color(0.8, 0.9, 1.0, 0.18 * _s02_k(x, blend)), 1.0)
+			for y in range(152, 372, 26):
+				draw_line(Vector2(x, y), Vector2(x + 26, y), Color(0.8, 0.9, 1.0, 0.18 * _s02_k(x + 13, blend)), 1.0)
+		draw_string(ThemeDB.fallback_font, Vector2(116, 175), _t("sign.s02.08"), HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Color("#d8c7a8"))
 	# Ceiling lights stay off until Venus holds the mirror.
 	for lx in [250.0, 400.0]:
 		for side in [0, 1]:
@@ -3346,9 +3702,16 @@ func _draw_s02_doors() -> void:
 	# An inventory tag hangs from the 里 door's handle. It carries Graham's name.
 	var tag_at := Vector2(r2.position.x + 8.0, r2.get_center().y + 8.0)
 	draw_line(tag_at, tag_at + Vector2(0, 8), Color("#9fb0bb"), 1.0)
-	draw_rect(Rect2(tag_at + Vector2(-9, 8), Vector2(18, 10)), Color("#cfd6d8"), true)
+	if s02_art.has("tag"):
+		draw_texture_rect(s02_art["tag"], Rect2(tag_at + Vector2(-9, 8), Vector2(18, 10)), false)
+	else:
+		draw_rect(Rect2(tag_at + Vector2(-9, 8), Vector2(18, 10)), Color("#cfd6d8"), true)
 
 func _draw_s02_door(r: Rect2, rusted: bool) -> void:
+	var tex: String = "door_rust" if rusted else "door_wood"
+	if s02_art.has(tex):
+		draw_texture_rect(s02_art[tex], r, false)
+		return
 	if rusted:
 		draw_rect(r, Color("#4b2c1d"), true)
 		var inner := r.grow_individual(-6, -6, -6, 0)
@@ -3379,7 +3742,7 @@ func _draw_s02_narcissus() -> void:
 	draw_rect(Rect2(304, 286, 40, 8), Color("#5d4030"), true)
 	_draw_s02_water(Rect2(inner.position.x, S03_WATER_Y - 3.0, inner.size.x, inner.end.y - S03_WATER_Y + 3.0), false)
 	draw_rect(Rect2(r.position.x + 25, r.end.y + 8, 50, 12), Color("#b39552"), true)
-	draw_string(ThemeDB.fallback_font, Vector2(r.position.x + 12, r.end.y + 38), _t("sign.s02.02"), HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color("#e8dfc8"))
+	if SHOW_LABELS: draw_string(ThemeDB.fallback_font, Vector2(r.position.x + 12, r.end.y + 38), _t("sign.s02.02"), HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color("#e8dfc8"))
 	var r2 := Rect2(_s02_mx(r.end.x), r.position.y, r.size.x, r.size.y)
 	draw_rect(r2, Color("#6b6a64"), true)
 	var inner2 := r2.grow(-7.0)
@@ -3397,7 +3760,10 @@ func _draw_s02_narcissus() -> void:
 	draw_line(Vector2(_s02_mx(306), 292), Vector2(_s02_mx(342), 292), bone, 1.5)
 	_draw_s02_water(Rect2(inner2.position.x, S03_WATER_Y - 3.0, inner2.size.x, inner2.end.y - S03_WATER_Y + 3.0), true)
 	var tag := Rect2(r2.position.x + 30, r2.end.y + 8, 40, 14)
-	draw_rect(tag, Color("#cfd6d8"), true)
+	if s02_art.has("tag"):
+		draw_texture_rect(s02_art["tag"], tag, false)
+	else:
+		draw_rect(tag, Color("#cfd6d8"), true)
 	for i in range(8):
 		draw_line(Vector2(tag.position.x + 4 + i * 4, tag.position.y + 3), Vector2(tag.position.x + 4 + i * 4, tag.end.y - 3), Color("#2a3238"), 1.0 + (i % 2))
 	draw_string(ThemeDB.fallback_font, Vector2(tag.position.x + 2, tag.end.y + 12), "No.0332", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color("#9fb0bb"))
@@ -3467,7 +3833,7 @@ func _draw_s02_guard_and_bonsai() -> void:
 		draw_line(Vector2(gx + 14, 342), Vector2(gx + 44, 331), uniform, 6.0)
 		draw_circle(Vector2(gx + 49, 329), 5.0, Color("#d6d2c6"))
 	if not s03_glove_off:
-		draw_string(ThemeDB.fallback_font, Vector2(gx - 18, 290), _t("sign.s02.01"), HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color("#e8dfc8"))
+		if SHOW_LABELS: draw_string(ThemeDB.fallback_font, Vector2(gx - 18, 290), _t("sign.s02.01"), HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color("#e8dfc8"))
 	_draw_s02_bonsai()
 
 func _draw_s02_bonsai() -> void:
@@ -3584,7 +3950,7 @@ func _draw_s02_venus() -> void:
 		draw_circle(Vector2.ZERO, 17.0, Color(0.75, 0.86, 0.95, 0.95))
 		draw_set_transform(Vector2.ZERO)
 		draw_line(Vector2(ax - 4, 278), Vector2(ax + 3, 300), Color(1, 1, 1, 0.7), 1.5)
-	draw_string(ThemeDB.fallback_font, Vector2(ax - 44, 392), _t("sign.s02.10"), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#e8dfc8"))
+	if SHOW_LABELS: draw_string(ThemeDB.fallback_font, Vector2(ax - 44, 392), _t("sign.s02.10"), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#e8dfc8"))
 
 func _draw_s02_stanchions() -> void:
 	var lx := 500.0
@@ -3623,7 +3989,7 @@ func _draw_s02_light(t: float) -> void:
 	var prism := PackedVector2Array([Vector2(ax - S02_LIGHT_HALF, S02_LIGHT_TOP), Vector2(ax + S02_LIGHT_HALF, S02_LIGHT_TOP), Vector2(ax, S02_LIGHT_APEX_Y)])
 	draw_colored_polygon(prism, Color(0.82, 0.92, 1.0, 0.45))
 	draw_polyline(PackedVector2Array([prism[0], prism[1], prism[2], prism[0]]), Color(0.95, 0.98, 1.0, 0.8), 1.5)
-	draw_string(ThemeDB.fallback_font, Vector2(ax - 78, 168), _t("sign.s02.11"), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#e8dfc8"))
+	if SHOW_LABELS: draw_string(ThemeDB.fallback_font, Vector2(ax - 78, 168), _t("sign.s02.11"), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#e8dfc8"))
 	var pulse := 0.85 + sin(t * 2.0) * 0.1
 	draw_set_transform(e, 0.0, Vector2(1.0, 0.42))
 	draw_circle(Vector2.ZERO, 11.0, Color(1.0, 0.97, 0.88, 0.8 * pulse))
@@ -3702,7 +4068,7 @@ func _draw_s03_venus_pov(t: float) -> void:
 		draw_arc(s + Vector2(0, -20), 26.0, 0.0, TAU, 24, Color(0.75, 0.92, 1.0, pulse), 2.0)
 	# The crossing light: the rim of her view.
 	draw_rect(r, Color(1.0, 0.95, 0.8, 0.08), false, 6.0)
-	draw_string(ThemeDB.fallback_font, Vector2(r.position.x + 16, r.position.y + 24), _t("sign.s02.12"), HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color("#bfe8ff"))
+	if SHOW_LABELS: draw_string(ThemeDB.fallback_font, Vector2(r.position.x + 16, r.position.y + 24), _t("sign.s02.12"), HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color("#bfe8ff"))
 
 func _draw_s02_blue_lake_figure() -> void:
 	# Easter egg: if Graham stands still on the 表 side, Blue Lake's own figure develops at the
@@ -3724,12 +4090,18 @@ func _draw_s04_gallery() -> void:
 	var cone_a := _s04_cone_alpha()
 	var rod_a := _s04_rod_alpha()
 	var now := Time.get_ticks_msec() * 0.001
-	# The room: light pours from the middle; the edges stay dark (that is where the rods live).
-	draw_rect(Rect2(84, 140, 936, 368), Color(0.03, 0.05, 0.09, 0.12 + 0.42 * t), true)
-	draw_rect(Rect2(84, 140, 190, 368), Color(0.02, 0.03, 0.06, 0.30 * (1.0 - t)), true)
-	draw_rect(Rect2(840, 140, 180, 368), Color(0.02, 0.03, 0.06, 0.30 * (1.0 - t)), true)
-	draw_colored_polygon(PackedVector2Array([Vector2(548, 335), Vector2(632, 335), Vector2(720, 508), Vector2(460, 508)]), Color(1.0, 0.93, 0.72, 0.14 * (1.0 - t)))
-	draw_string(ThemeDB.fallback_font, Vector2(100, 175), _t("sign.s04.01"), HORIZONTAL_ALIGNMENT_LEFT, -1, 18, _s04_c(Color("#b8c7d4")))
+	if s04_art.has("room_cone"):
+		# one picture, two developments: bright and saturated (cones) / grey-blue, soft and grainy (rods)
+		draw_texture_rect(s04_art["room_cone"], Rect2(0, 0, 1152, 648), false)
+		if t > 0.0 and s04_art.has("room_rod"):
+			draw_texture_rect(s04_art["room_rod"], Rect2(0, 0, 1152, 648), false, Color(1, 1, 1, t))
+	else:
+		# The room: light pours from the middle; the edges stay dark (that is where the rods live).
+		draw_rect(Rect2(84, 140, 936, 368), Color(0.03, 0.05, 0.09, 0.12 + 0.42 * t), true)
+		draw_rect(Rect2(84, 140, 190, 368), Color(0.02, 0.03, 0.06, 0.30 * (1.0 - t)), true)
+		draw_rect(Rect2(840, 140, 180, 368), Color(0.02, 0.03, 0.06, 0.30 * (1.0 - t)), true)
+		draw_colored_polygon(PackedVector2Array([Vector2(548, 335), Vector2(632, 335), Vector2(720, 508), Vector2(460, 508)]), Color(1.0, 0.93, 0.72, 0.14 * (1.0 - t)))
+		draw_string(ThemeDB.fallback_font, Vector2(100, 175), _t("sign.s04.01"), HORIZONTAL_ALIGNMENT_LEFT, -1, 18, _s04_c(Color("#b8c7d4")))
 	# The door Graham came through is on the left wall.
 	draw_rect(Rect2(62, 262, 22, 110), _s04_c(Color("#4b2c1d")), true)
 	_draw_s04_window()
@@ -3740,8 +4112,8 @@ func _draw_s04_gallery() -> void:
 	_draw_s04_twins(cone_a, rod_a)
 	for i in range(S04_VISITOR_XS.size()):
 		_draw_s04_visitor(S04_VISITOR_XS[i], i, rod_a, now)
-	draw_string(ThemeDB.fallback_font, Vector2(150, 278), _t("sign.s04.02"), HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.85, 0.88, 0.92, maxf(rod_a, 0.35)))
-	draw_string(ThemeDB.fallback_font, Vector2(935, 278), _t("sign.s04.03"), HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.85, 0.88, 0.92, maxf(rod_a, 0.35)))
+	if SHOW_LABELS: draw_string(ThemeDB.fallback_font, Vector2(150, 278), _t("sign.s04.02"), HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.85, 0.88, 0.92, maxf(rod_a, 0.35)))
+	if SHOW_LABELS: draw_string(ThemeDB.fallback_font, Vector2(935, 278), _t("sign.s04.03"), HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.85, 0.88, 0.92, maxf(rod_a, 0.35)))
 	if s04_girl_out:
 		_draw_s04_girl_walking(s04_girl_x, rod_a)
 	if s04_uv_on:
@@ -3791,9 +4163,17 @@ func _draw_s04_window() -> void:
 	# The curtain: open at the sides (cone), half drawn (mid), closed (rod).
 	var cover: float = 0.14 + 0.86 * s04_win_t
 	var half: float = 45.0 * cover
-	var curtain := _s04_c(Color("#8a3b3b"))
-	draw_rect(Rect2(w.x - 45.0, w.y - 50.0, half, 100), curtain, true)
-	draw_rect(Rect2(w.x + 45.0 - half, w.y - 50.0, half, 100), curtain, true)
+	if s04_art.has("curtain"):
+		# the user's real curtain (linen with tassels); each half is the cloth bunched toward its side
+		var tex: Texture2D = s04_art["curtain"]
+		var ts := tex.get_size()
+		var src_w := ts.x * clampf(half / 45.0, 0.08, 1.0) * 0.5
+		draw_texture_rect_region(tex, Rect2(w.x - 45.0, w.y - 50.0, half, 100), Rect2(0, 0, src_w, ts.y), _s04_tint())
+		draw_texture_rect_region(tex, Rect2(w.x + 45.0 - half, w.y - 50.0, half, 100), Rect2(ts.x - src_w, 0, src_w, ts.y), _s04_tint())
+	else:
+		var curtain := _s04_c(Color("#8a3b3b"))
+		draw_rect(Rect2(w.x - 45.0, w.y - 50.0, half, 100), curtain, true)
+		draw_rect(Rect2(w.x + 45.0 - half, w.y - 50.0, half, 100), curtain, true)
 	draw_line(Vector2(w.x - 47.0, w.y - 52.0), Vector2(w.x + 47.0, w.y - 52.0), _s04_c(Color("#5b4636")), 3.0)
 	if s04_handle_found:
 		draw_rect(Rect2(w.x + 30.0, w.y - 9.0, 6, 18), Color("#f6e5a7"), true)
@@ -3816,9 +4196,9 @@ func _draw_s04_window() -> void:
 		for k in range(4):
 			draw_line(w + Vector2(-23 + k * 3.5, 13), w + Vector2(-25 + k * 4.0, 5), Color(0.78, 1.0, 0.35, 0.6), 2.0)
 	if not s05_active:
-		draw_string(ThemeDB.fallback_font, Vector2(570, 362), _t("sign.s04.04"), HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color("#e8dfc8"))
+		if SHOW_LABELS: draw_string(ThemeDB.fallback_font, Vector2(570, 362), _t("sign.s04.04"), HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color("#e8dfc8"))
 	if s04_active and s04_window_seen:
-		draw_string(ThemeDB.fallback_font, Vector2(w.x - 62.0, 220), _t({"cone": "sign.s04.preset_cone", "mid": "sign.s04.preset_mid", "rod": "sign.s04.preset_rod"}[s04_window]), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#bfe8ff") if blue_lake_active else Color("#9fb0bf"))
+		if SHOW_LABELS: draw_string(ThemeDB.fallback_font, Vector2(w.x - 62.0, 220), _t({"cone": "sign.s04.preset_cone", "mid": "sign.s04.preset_mid", "rod": "sign.s04.preset_rod"}[s04_window]), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#bfe8ff") if blue_lake_active else Color("#9fb0bf"))
 	if s04_active and blue_lake_active:
 		var glow := 0.85 if chalk_hover_target == "S04Window" else 0.4
 		draw_arc(w, 64.0, 0.0, TAU, 32, Color(0.75, 0.91, 1.0, glow), 2.0)
@@ -3842,7 +4222,7 @@ func _draw_s04_starry(now: float) -> void:
 	draw_arc(c, 13.0, 1.0, 6.0, 18, _s04_c(Color("#c8c1a8")), 2.0)
 	draw_circle(c + Vector2(-28, -26), 3.0, _s04_c(Color("#f2e2a0")))
 	draw_circle(c + Vector2(30, 24), 2.5, _s04_c(Color("#f2e2a0")))
-	draw_string(ThemeDB.fallback_font, Vector2(c.x - 45.0, 352), _t("sign.s04.05"), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#e8dfc8"))
+	if SHOW_LABELS: draw_string(ThemeDB.fallback_font, Vector2(c.x - 45.0, 352), _t("sign.s04.05"), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#e8dfc8"))
 	var a := _s04_signal_alpha()
 	if a > 0.0:
 		var pts := PackedVector2Array(S04_SIGNAL_NODES)
@@ -3873,12 +4253,15 @@ func _draw_s04_restorer(cone_a: float) -> void:
 	draw_rect(Rect2(x - 16, 363, 32, 14), _s04_c(Color(0.85, 0.3, 0.3, a)), true)
 	draw_line(Vector2(x - 16, 345), Vector2(x - 34, 318), _s04_c(Color(0.75, 0.8, 0.85, a)), 3.0)
 	draw_arc(Vector2(x - 37, 313), 6.0, 0.0, TAU, 14, _s04_c(Color(0.75, 0.9, 1.0, a)), 2.0)
-	draw_string(ThemeDB.fallback_font, Vector2(x - 20, 276), _t("sign.s04.06"), HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.91, 0.87, 0.78, maxf(cone_a, 0.35)))
+	if SHOW_LABELS: draw_string(ThemeDB.fallback_font, Vector2(x - 20, 276), _t("sign.s04.06"), HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.91, 0.87, 0.78, maxf(cone_a, 0.35)))
 
 func _draw_s04_bench() -> void:
 	var x := S04_BENCH_X
-	draw_rect(Rect2(x - 22, 344, 44, 28), _s04_c(Color("#665d50")), true)
-	draw_rect(Rect2(x - 26, 338, 52, 7), _s04_c(Color("#8a7a62")), true)
+	if s04_art.has("bench"):
+		draw_texture_rect(s04_art["bench"], Rect2(x - 30, 318, 60, 54), false, _s04_tint())
+	else:
+		draw_rect(Rect2(x - 22, 344, 44, 28), _s04_c(Color("#665d50")), true)
+		draw_rect(Rect2(x - 26, 338, 52, 7), _s04_c(Color("#8a7a62")), true)
 	# Ultraviolet lamp: a violet tube on the bench.
 	draw_rect(Rect2(x - 14, 328, 28, 6), Color(0.6, 0.35, 1.0, 0.95) if s04_uv_on else _s04_c(Color("#5c5470")), true)
 	if s04_uv_on:
@@ -3888,7 +4271,7 @@ func _draw_s04_bench() -> void:
 	if not s04_frame_installed:
 		# The empty frame of 《窗》, leaning against the bench.
 		draw_rect(Rect2(x - 44, 312, 22, 60), _s04_c(Color("#c7a56f")), false, 4.0)
-	draw_string(ThemeDB.fallback_font, Vector2(x - 20, 392), _t("sign.s04.07"), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#e8dfc8"))
+	if SHOW_LABELS: draw_string(ThemeDB.fallback_font, Vector2(x - 20, 392), _t("sign.s04.07"), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#e8dfc8"))
 
 func _draw_s04_girl_painting(t: float) -> void:
 	var x := S04_GIRL_FRAME_X
@@ -3911,7 +4294,7 @@ func _draw_s04_girl_painting(t: float) -> void:
 		if s04_uv_on and s04_girl_caught:
 			draw_line(Vector2(x - 4, 267), Vector2(x - 5, 278), Color(0.78, 1.0, 0.35, 0.8), 1.5)
 			draw_line(Vector2(x + 5, 267), Vector2(x + 6, 278), Color(0.78, 1.0, 0.35, 0.8), 1.5)
-	draw_string(ThemeDB.fallback_font, Vector2(x - 44, 352), _t("sign.s04.08"), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color("#e8dfc8"))
+	if SHOW_LABELS: draw_string(ThemeDB.fallback_font, Vector2(x - 44, 352), _t("sign.s04.08"), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color("#e8dfc8"))
 
 func _draw_s04_girl_walking(x: float, rod_a: float) -> void:
 	# Out of her frame: a small grey shadow that moves (rod layer); when the bright window
@@ -3931,12 +4314,21 @@ func _draw_s04_twins(cone_a: float, rod_a: float) -> void:
 	var x := S04_TWINS_X
 	draw_rect(Rect2(x - 20, 326, 40, 46), _s04_c(Color("#4b5966")), true)
 	var bitten := chapter_state.has_event(&"s04_mouse_eating")
-	_draw_apple(self, Vector2(x - 10, 314), 11.0, Color(0.82, 0.12, 0.12, cone_a), bitten)
-	_draw_apple(self, Vector2(x + 10, 314), 11.0, Color(0.55, 0.8, 0.5, rod_a), bitten)
+	if s04_art.has("twins_box"):
+		# a deep shadow box on the plinth, the user's apples inside (the green one is a re-coloured placeholder)
+		draw_texture_rect(s04_art["twins_box"], Rect2(x - 28, 300, 56, 52), false, _s04_tint())
+		var suffix := "_bitten" if bitten else ""
+		if cone_a > 0.01:
+			draw_texture_rect(s04_art["apple_red" + suffix], Rect2(x - 25, 316, 26, 28), false, _s04_tint(cone_a))
+		if rod_a > 0.01:
+			draw_texture_rect(s04_art["apple_green" + suffix], Rect2(x - 1, 316, 26, 28), false, Color(1, 1, 1, rod_a).lerp(Color(0.8, 0.95, 0.85, rod_a), s04_win_t))
+	else:
+		_draw_apple(self, Vector2(x - 10, 314), 11.0, Color(0.82, 0.12, 0.12, cone_a), bitten)
+		_draw_apple(self, Vector2(x + 10, 314), 11.0, Color(0.55, 0.8, 0.5, rod_a), bitten)
 	if s04_uv_on:
 		draw_line(Vector2(x - 16, 362), Vector2(x - 4, 358), Color(0.78, 1.0, 0.35, 0.8), 1.5)
 		draw_line(Vector2(x + 4, 360), Vector2(x + 16, 364), Color(0.78, 1.0, 0.35, 0.8), 1.5)
-	draw_string(ThemeDB.fallback_font, Vector2(x - 18, 392), _t("sign.s04.09"), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#e8dfc8"))
+	if SHOW_LABELS: draw_string(ThemeDB.fallback_font, Vector2(x - 18, 392), _t("sign.s04.09"), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#e8dfc8"))
 
 func _draw_apple(ci: CanvasItem, c: Vector2, r: float, col: Color, bitten: bool) -> void:
 	if col.a <= 0.01:
@@ -3955,9 +4347,13 @@ func _draw_s04_visitor(x: float, index: int, rod_a: float, now: float) -> void:
 	if player and rod_a > 0.5 and absf(player.velocity.x) > 30.0:
 		look = signf(player.position.x - x) * 3.0
 	var col := Color(0.49, 0.56, 0.64, a)
-	draw_rect(Rect2(x - 9 + sway, 318, 18, 82), col, true)
-	for k in range(4):
-		draw_rect(Rect2(x - 11 + sway + look * 0.5, 296 + k * 5.5, 22, 4), Color(0.6, 0.66, 0.74, a), true)
+	if s04_art.has("visitor"):
+		# torn grey-blue card for a body, a stack of coins seen side-on for a head (the user's paper and coins)
+		draw_texture_rect(s04_art["visitor"], Rect2(x - 12 + sway + look * 0.3, 290, 24, 112), false, Color(1, 1, 1, a))
+	else:
+		draw_rect(Rect2(x - 9 + sway, 318, 18, 82), col, true)
+		for k in range(4):
+			draw_rect(Rect2(x - 11 + sway + look * 0.5, 296 + k * 5.5, 22, 4), Color(0.6, 0.66, 0.74, a), true)
 	draw_circle(Vector2(x + sway + look, 310), 7.0, Color(0.7, 0.74, 0.8, a * 0.35))
 
 func _make_object(kind: String, pos: Vector2, color: Color, label: String) -> Node2D:
@@ -4069,6 +4465,18 @@ func _hide_space_prompt() -> void:
 		interaction_hint_label.hide()
 
 func _unhandled_input(event: InputEvent) -> void:
+	# The title card: any key or click lets it fade straight away (the key still does its job).
+	if demo_title_t >= 0.0 and demo_title_t < 2.6 and (event is InputEventKey or event is InputEventMouseButton) and event.is_pressed():
+		demo_title_t = 2.6
+	# ESC: in a close-up it puts the close-up away; otherwise it opens the menu (pause).
+	if event.is_action_pressed("cancel"):
+		get_viewport().set_input_as_handled()
+		if closeup != "":
+			if not closeup_closing and closeup_anim == "":
+				_close_closeup()
+			return
+		_open_pause_menu()
+		return
 	if dialogue_needs_e and event.is_action_pressed("interact") and (_dlg_has_more() or dlg_wait_ack):
 		_dlg_page()
 		return
@@ -4077,6 +4485,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			if event.is_action_pressed("interact") and Engine.get_process_frames() - hand_drawn_frame <= 2:
 				touch_pulse_t = 0.0
 				touch_pulse_at = closeup_hand
+				_sfx_touch()
 			if s01_active:
 				_s01_closeup_input(event)
 			elif closeup == "eyepiece" and (event.is_action_pressed("move_left") or event.is_action_pressed("move_right")):
@@ -4142,6 +4551,9 @@ func _start_blue_lake_transformation() -> void:
 	player.input_locked = true
 	_hide_space_prompt()
 	_show_dialogue(_t("common.lake.01"))
+	_sfx_play("lake_dive", -6.0, 1.0, -1, 1.2)
+	if sfx:
+		sfx.underwater(true)
 	blue_lake_transform.play()
 
 func _finish_blue_lake_transformation() -> void:
@@ -4172,6 +4584,31 @@ func _input(event: InputEvent) -> void:
 		closeup_hand = _closeup_local(event.position)
 		_s04_dab()
 		return
+	if closeup != "" and closeup != "smear" and event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT \
+			and event.pressed and not closeup_closing and closeup_anim == "" and closeup_t >= 1.0:
+		var local := _closeup_local(event.position)
+		var crect: Rect2 = CLOSEUP_RECTS[_closeup_kind()]
+		var inside := Rect2(Vector2.ZERO, crect.size).has_point(local)
+		if closeup in HAND_CLOSEUPS:
+			get_viewport().set_input_as_handled()
+			if not inside:
+				_close_closeup()
+				return
+			closeup_hand = local
+			if _hand_spot_here():
+				touch_pulse_t = 0.0
+				touch_pulse_at = closeup_hand
+				_sfx_touch()
+				if s01_active:
+					_s01_closeup_press_e()
+				else:
+					_hall_closeup_press_e()
+			return
+		if not inside and not blue_lake_active:
+			# a click outside the close-up puts it away (chalk close-ups keep clicks for the chalk)
+			get_viewport().set_input_as_handled()
+			_close_closeup()
+			return
 	if not blue_lake_active or transition_started:
 		return
 	if closeup != "":
@@ -4180,14 +4617,19 @@ func _input(event: InputEvent) -> void:
 			var local := _closeup_local(mb.position)
 			if mb.pressed:
 				_venus_grab(local)
+				if venus_drag != "":
+					_sfx_chalk("stone")
 			else:
 				_venus_drop(local)
 		elif closeup == "bench" and mb and mb.button_index == MOUSE_BUTTON_LEFT and mb.pressed and not closeup_closing:
 			_s04_bench_chalk(_closeup_local(mb.position))
+			if _s04_bench_spot(_closeup_local(mb.position)) != "":
+				_sfx_chalk("canvas")
 		elif _sensor_hall():
 			_sensor_closeup_mouse(mb)
 		return
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
+		_sfx_chalk_room_click()
 		if LEGACY_PROTOTYPE_FLOW_ENABLED:
 			_try_chalk_interaction()
 		elif S03_ENABLED and s03_active:
@@ -4328,7 +4770,15 @@ func _update_closeup(delta: float) -> void:
 	# The riboflavin brush follows the mouse; a click puts a drop (tests set the brush directly).
 	if closeup == "smear" and dialogue_needs_e and not closeup_closing:
 		closeup_hand = _closeup_local(get_viewport().get_mouse_position()).clamp(Vector2(10, 10), CLOSEUP_RECTS["smear"].size - Vector2(10, 10))
-	if closeup in ["photo", "narcissus", "bench", "cleaner"] and closeup_anim == "":
+	# Hand close-ups: the hand follows the mouse (tests leave dialogue_needs_e off and set the hand directly).
+	if closeup in HAND_CLOSEUPS and dialogue_needs_e and not closeup_closing and closeup_t >= 1.0:
+		var hsize: Vector2 = CLOSEUP_RECTS[_closeup_kind()].size
+		var mouse_local := _closeup_local(get_viewport().get_mouse_position())
+		hand_inside = Rect2(Vector2.ZERO, hsize).has_point(mouse_local)
+		if hand_inside and closeup_anim == "":
+			closeup_hand = mouse_local.clamp(Vector2(12, 12), hsize - Vector2(12, 12))
+	# The restorer's bench keeps WASD: it moves Graham's gaze, and the mouse holds the chalk.
+	if closeup == "bench" and closeup_anim == "":
 		var v := Input.get_vector("move_left", "move_right", "move_up", "move_down")
 		var bound: Vector2 = CLOSEUP_RECTS[closeup].size - Vector2(24, 24)
 		var speed := S04_BRUSH_SPEED if closeup == "smear" else S01_HAND_SPEED
@@ -4575,6 +5025,7 @@ func _s01_maze_step(dir: Vector2i) -> void:
 	var links: Array = s01_maze_adj.get(cur, [])
 	if not links.has(next):
 		return
+	_sfx_chalk("paper")
 	if s01_maze_path.size() >= 2 and s01_maze_path[s01_maze_path.size() - 2] == next:
 		s01_maze_path.pop_back()
 	elif not s01_maze_path.has(next):
@@ -5729,16 +6180,20 @@ func _s07_mural_window_rect(i: int) -> Rect2:
 ## the museum; its windows are the rooms of chapter 1. The painted road runs into the floor.
 func _draw_s05_mural(r: Rect2) -> void:
 	var horizon := S05_MURAL_HORIZON
-	draw_rect(Rect2(r.position, Vector2(r.size.x, horizon - r.position.y)), Color("#8fc3ea"), true)
-	draw_rect(Rect2(Vector2(r.position.x, horizon), Vector2(r.size.x, r.end.y - horizon)), Color("#6aa84f"), true)
-	draw_circle(Vector2(r.position.x + r.size.x * 0.12, r.position.y + 24), 12.0, Color("#f3e3a0"))
 	var cx := S05_MURAL_CX
-	draw_colored_polygon(PackedVector2Array([Vector2(cx - 70, r.end.y), Vector2(cx + 70, r.end.y), Vector2(cx + 6, horizon), Vector2(cx - 6, horizon)]), Color("#c9b98d"))
-	var hw := 46.0
-	var hh := 54.0
 	var base := horizon + 4.0
-	draw_rect(Rect2(cx - hw, base - hh, hw * 2.0, hh), Color("#c2402f"), true)
-	draw_colored_polygon(PackedVector2Array([Vector2(cx - hw - 8, base - hh), Vector2(cx + hw + 8, base - hh), Vector2(cx, base - hh - 30)]), Color("#7a2a22"))
+	if s05_art.has("mural"):
+		# an enlarged print of the eye-test picture: halftone dots up close, the house from across the room
+		draw_texture_rect(s05_art["mural"], r, false)
+	else:
+		draw_rect(Rect2(r.position, Vector2(r.size.x, horizon - r.position.y)), Color("#8fc3ea"), true)
+		draw_rect(Rect2(Vector2(r.position.x, horizon), Vector2(r.size.x, r.end.y - horizon)), Color("#6aa84f"), true)
+		draw_circle(Vector2(r.position.x + r.size.x * 0.12, r.position.y + 24), 12.0, Color("#f3e3a0"))
+		draw_colored_polygon(PackedVector2Array([Vector2(cx - 70, r.end.y), Vector2(cx + 70, r.end.y), Vector2(cx + 6, horizon), Vector2(cx - 6, horizon)]), Color("#c9b98d"))
+		var hw := 46.0
+		var hh := 54.0
+		draw_rect(Rect2(cx - hw, base - hh, hw * 2.0, hh), Color("#c2402f"), true)
+		draw_colored_polygon(PackedVector2Array([Vector2(cx - hw - 8, base - hh), Vector2(cx + hw + 8, base - hh), Vector2(cx, base - hh - 30)]), Color("#7a2a22"))
 	for i in range(4):
 		var w := _s07_mural_window_rect(i)
 		var lit: bool = s07_shelved.get(S07_WINDOW_ROOMS[i], false)
@@ -5758,20 +6213,24 @@ func _draw_s05_hall() -> void:
 	var far_r := m.end.x
 	var far_top := m.position.y
 	# Room in one-point perspective: ceiling, side walls, floor, far wall.
-	draw_rect(Rect2(0, 58, 1152, 590), Color("#151c28"), true)
-	draw_colored_polygon(PackedVector2Array([Vector2(84, 58), Vector2(1020, 58), Vector2(far_r, far_top), Vector2(far_l, far_top)]), Color("#1d2735"))
-	draw_colored_polygon(PackedVector2Array([Vector2(84, 58), Vector2(far_l, far_top), Vector2(far_l, S05_FAR_Y), Vector2(84, S05_NEAR_Y)]), Color("#263243"))
-	draw_colored_polygon(PackedVector2Array([Vector2(1020, 58), Vector2(far_r, far_top), Vector2(far_r, S05_FAR_Y), Vector2(1020, S05_NEAR_Y)]), Color("#263243"))
-	draw_colored_polygon(PackedVector2Array([Vector2(84, S05_NEAR_Y), Vector2(1020, S05_NEAR_Y), Vector2(far_r, S05_FAR_Y), Vector2(far_l, S05_FAR_Y)]), Color("#2f3a48"))
-	for i in range(1, 6):
-		var z := float(i) / 6.0
-		draw_line(Vector2(_s05_px(84, z), _s05_y(z)), Vector2(_s05_px(1020, z), _s05_y(z)), Color(1, 1, 1, 0.05), 1.0)
+	if s05_art.has("room"):
+		draw_texture_rect(s05_art["room"], Rect2(0, 0, 1152, 648), false)
+	else:
+		draw_rect(Rect2(0, 58, 1152, 590), Color("#151c28"), true)
+		draw_colored_polygon(PackedVector2Array([Vector2(84, 58), Vector2(1020, 58), Vector2(far_r, far_top), Vector2(far_l, far_top)]), Color("#1d2735"))
+		draw_colored_polygon(PackedVector2Array([Vector2(84, 58), Vector2(far_l, far_top), Vector2(far_l, S05_FAR_Y), Vector2(84, S05_NEAR_Y)]), Color("#263243"))
+		draw_colored_polygon(PackedVector2Array([Vector2(1020, 58), Vector2(far_r, far_top), Vector2(far_r, S05_FAR_Y), Vector2(1020, S05_NEAR_Y)]), Color("#263243"))
+		draw_colored_polygon(PackedVector2Array([Vector2(84, S05_NEAR_Y), Vector2(1020, S05_NEAR_Y), Vector2(far_r, S05_FAR_Y), Vector2(far_l, S05_FAR_Y)]), Color("#2f3a48"))
+		for i in range(1, 6):
+			var z := float(i) / 6.0
+			draw_line(Vector2(_s05_px(84, z), _s05_y(z)), Vector2(_s05_px(1020, z), _s05_y(z)), Color(1, 1, 1, 0.05), 1.0)
 	_draw_s05_mural(m)
 	# The painted road carries on across the floor, faintly: the painting and the room are one road.
 	draw_colored_polygon(PackedVector2Array([Vector2(S05_MURAL_CX - 70, S05_FAR_Y), Vector2(S05_MURAL_CX + 70, S05_FAR_Y), Vector2(S05_MURAL_CX + 150, S05_FAR_Y + 40), Vector2(S05_MURAL_CX - 150, S05_FAR_Y + 40)]), Color(0.79, 0.73, 0.55, 0.18))
 	if s06_lamp_on:
 		_draw_s06_shadow()
-	draw_string(ThemeDB.fallback_font, Vector2(100, 150), _t("sign.hall_room.01"), HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Color("#b8c7d4"))
+	if not s05_art.has("room"):
+		draw_string(ThemeDB.fallback_font, Vector2(100, 150), _t("sign.hall_room.01"), HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Color("#b8c7d4"))
 	_draw_s05_rail()
 	_draw_s05_footprints()
 	var things: Array = []
@@ -5804,7 +6263,7 @@ func _draw_s05_rail() -> void:
 		_s05_pt(S05_RAIL_X + 70, S05_NEAR_Y, cz + 0.05), _s05_pt(S05_RAIL_X - 70, S05_NEAR_Y, cz + 0.05)])
 	draw_colored_polygon(zone, Color(0.55, 0.8, 0.95, 0.10))
 	draw_polyline(PackedVector2Array([zone[0], zone[1], zone[2], zone[3], zone[0]]), Color(0.75, 0.9, 1.0, 0.55), 1.5)
-	draw_string(ThemeDB.fallback_font, zone[0] + Vector2(-34, 4), _t("sign.hall_room.02"), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color("#bfe8ff"))
+	if SHOW_LABELS: draw_string(ThemeDB.fallback_font, zone[0] + Vector2(-34, 4), _t("sign.hall_room.02"), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color("#bfe8ff"))
 
 func _draw_s05_footprints() -> void:
 	# The one place from which the cleaner looks his normal size.
@@ -5815,7 +6274,7 @@ func _draw_s05_footprints() -> void:
 		var q := p + Vector2(-8 + k * 14, -2 + k * 3) * s
 		draw_circle(q, 4.0 * s, Color(0.85, 0.82, 0.72, 0.5))
 		draw_circle(q + Vector2(0, -7) * s, 2.5 * s, Color(0.85, 0.82, 0.72, 0.5))
-	draw_string(ThemeDB.fallback_font, p + Vector2(-20, 18), _t("sign.hall_room.03"), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.85, 0.82, 0.72, 0.8))
+	if SHOW_LABELS: draw_string(ThemeDB.fallback_font, p + Vector2(-20, 18), _t("sign.hall_room.03"), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.85, 0.82, 0.72, 0.8))
 
 func _draw_s05_c(center: Vector2, radius: float, gap: int, col: Color, width: float) -> void:
 	# Landolt C: a ring with one gap.
@@ -5829,8 +6288,15 @@ func _draw_s05_rack() -> void:
 	var s := _s05_scale(z)
 	var x := _s05_px(S05_RACK_X, z)
 	var foot := _s05_y(z)
-	draw_rect(Rect2(x - 70 * s, foot - 250 * s, 140 * s, 250 * s), Color("#3a4654"), true)
-	draw_rect(Rect2(x - 70 * s, foot - 250 * s, 140 * s, 250 * s), Color("#566674"), false, 2.0)
+	draw_set_transform(Vector2(x + 18 * s, foot + 2 * s), 0.0, Vector2(1.0, 0.12))
+	draw_circle(Vector2.ZERO, 92.0 * s, Color(0, 0, 0, 0.22))
+	draw_set_transform(Vector2.ZERO)
+	for lx in [-62.0, 58.0]:
+		draw_rect(Rect2(x + lx * s, foot - 12 * s, 5 * s, 12 * s), Color("#9aa0a4"), true)
+	draw_rect(Rect2(x - 70 * s, foot - 250 * s, 140 * s, 240 * s), Color("#dfe2e1"), true)
+	draw_rect(Rect2(x - 70 * s, foot - 250 * s, 12 * s, 240 * s), Color("#eef0ef"), true)      # the lit edge
+	draw_rect(Rect2(x + 60 * s, foot - 250 * s, 10 * s, 240 * s), Color("#b9bdbd"), true)      # the shaded edge
+	draw_rect(Rect2(x - 70 * s, foot - 250 * s, 140 * s, 240 * s), Color("#8d9396"), false, 1.5)
 	var rows := [[3], [0, 2], [1, 3, 0], [1, 3, 0, 2, -1]]
 	var sizes := [28.0, 19.0, 13.0, 9.0]
 	var y := foot - 222 * s
@@ -5841,14 +6307,18 @@ func _draw_s05_rack() -> void:
 		for i in range(n):
 			var c := Vector2(x0 + i * step * s, y)
 			if rows[r][i] >= 0:
-				_draw_s05_c(c, sizes[r] * s, rows[r][i], Color("#cfc8b4"), maxf(sizes[r] * 0.3 * s, 1.5))
+				_draw_s05_c(c + Vector2(1.2, 1.5) * s, sizes[r] * s, rows[r][i], Color(0, 0, 0, 0.18), maxf(sizes[r] * 0.3 * s, 1.5))
+				_draw_s05_c(c, sizes[r] * s, rows[r][i], Color("#1d2023"), maxf(sizes[r] * 0.3 * s, 1.5))
 			elif not s06_case_clean:
-				draw_rect(Rect2(c - Vector2(sizes[r], sizes[r]) * s, Vector2(sizes[r], sizes[r]) * 2.0 * s), Color(0.82, 0.84, 0.87, 0.75), true)
+				# the fifth case: a little glass cabinet, fogged from inside
+				var cr := Rect2(c - Vector2(sizes[r], sizes[r]) * s, Vector2(sizes[r], sizes[r]) * 2.0 * s)
+				draw_rect(cr, Color(0.86, 0.88, 0.90, 0.92), true)
+				draw_rect(cr, Color("#8d9396"), false, 1.0)
 		y += (sizes[r] * 2.0 + 16.0) * s
 	if s06_has_card and not s08_stolen:
 		# The catalogue card for the fifth case, pinned to the rack.
 		draw_rect(Rect2(x + 50 * s, foot - 40 * s, 22 * s, 16 * s), Color("#e8e2c8"), true)
-	draw_string(ThemeDB.fallback_font, Vector2(x - 26, foot - 258 * s), _t("sign.hall_room.04"), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color("#e8dfc8"))
+	if SHOW_LABELS: draw_string(ThemeDB.fallback_font, Vector2(x - 26, foot - 258 * s), _t("sign.hall_room.04"), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color("#e8dfc8"))
 
 func _draw_s05_cleaner() -> void:
 	# The ladder leans flat against the mural, the way it would against any wall.
@@ -5873,7 +6343,7 @@ func _draw_s05_cleaner() -> void:
 	draw_circle(Vector2(stand.x, stand.y - 38 * cs), 8.0 * cs, Color("#c9ad8e"))
 	draw_line(Vector2(stand.x - 9 * cs, stand.y - 24 * cs), Vector2(stand.x - 26 * cs, stand.y - 40 * cs), Color("#5c7a6e"), maxf(3.0 * cs, 1.0))
 	draw_rect(Rect2(stand.x - 32 * cs, stand.y - 46 * cs, 9 * cs, 7 * cs), Color("#8d8f86") if s05_lens_clean else Color("#e8e2c8"), true)
-	draw_string(ThemeDB.fallback_font, Vector2(stand.x - 18, stand.y - 54 * cs - 4), _t("sign.hall_room.05"), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#e8dfc8"))
+	if SHOW_LABELS: draw_string(ThemeDB.fallback_font, Vector2(stand.x - 18, stand.y - 54 * cs - 4), _t("sign.hall_room.05"), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#e8dfc8"))
 
 func _draw_s05_item(item: Dictionary) -> void:
 	var z := _s05_item_z(item)
@@ -5890,9 +6360,16 @@ func _draw_s05_item(item: Dictionary) -> void:
 			if s08_mouse_on:
 				# Kicked over: on its side in a puddle.
 				draw_colored_polygon(PackedVector2Array([Vector2(x - 26 * s, foot + 2 * s), Vector2(x + 18 * s, foot + 2 * s), Vector2(x + 26 * s, foot + 8 * s), Vector2(x - 30 * s, foot + 9 * s)]), Color(0.5, 0.75, 0.95, 0.35))
-				draw_rect(Rect2(x - 16 * s, foot - 12 * s, 20 * s, 12 * s), Color("#6f7d88"), true)
+				if s05_art.has("bucket_over"):
+					draw_texture_rect(s05_art["bucket_over"], Rect2(x - 20 * s, foot - 14 * s, 30 * s, 16 * s), false)
+				else:
+					draw_rect(Rect2(x - 16 * s, foot - 12 * s, 20 * s, 12 * s), Color("#6f7d88"), true)
 				return
-			draw_rect(Rect2(x - 8 * s, foot - 16 * s, 16 * s, 16 * s), Color("#6f7d88"), true)
+			if s05_art.has("bucket"):
+				# the cleaner's ribbed pail with the mop standing in it (a crack in the bottom: it leaks)
+				draw_texture_rect(s05_art["bucket"], Rect2(x - 20 * s, foot - 80 * s, 40 * s, 80 * s), false)
+			else:
+				draw_rect(Rect2(x - 8 * s, foot - 16 * s, 16 * s, 16 * s), Color("#6f7d88"), true)
 			draw_line(Vector2(x - 6 * s, foot), Vector2(x - 20 * s, foot + 6 * s), Color(0.5, 0.75, 0.95, 0.6), 2.0)
 			if s07_active and not s07_found.get("hall", true):
 				var b := Vector2(x + 15 * s, foot - 3 * s)
@@ -5900,31 +6377,51 @@ func _draw_s05_item(item: Dictionary) -> void:
 				_draw_s07_egg("hall", b, 1.9 * s)
 				_draw_sparkle(self, b, 6.0 * s, false)
 		"Eyepiece":
-			draw_line(Vector2(x, foot), Vector2(x, foot - 34 * s), Color("#b08d57"), 4.0 * s)
-			draw_circle(Vector2(x, foot - 38 * s), 6.0 * s, Color("#d9b36a"))
-			draw_string(ThemeDB.fallback_font, Vector2(x - 16, foot - 50 * s), _t("sign.hall_room.06"), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#e8dfc8"))
+			draw_set_transform(Vector2(x, foot), 0.0, Vector2(1.0, 0.25))
+			draw_circle(Vector2.ZERO, 10.0 * s, Color("#6d5534"))
+			draw_set_transform(Vector2.ZERO)
+			draw_line(Vector2(x, foot), Vector2(x, foot - 32 * s), Color("#8f7040"), 4.0 * s)
+			draw_line(Vector2(x - 1 * s, foot), Vector2(x - 1 * s, foot - 32 * s), Color("#d7b878"), 1.2 * s)
+			draw_rect(Rect2(x - 4 * s, foot - 44 * s, 14 * s, 9 * s), Color("#a8844e"), true)
+			draw_circle(Vector2(x - 4 * s, foot - 39.5 * s), 4.5 * s, Color("#1a1c1e"))
+			draw_arc(Vector2(x - 4 * s, foot - 39.5 * s), 4.5 * s, 0.0, TAU, 14, Color("#e2c486"), 1.2 * s)
+			if SHOW_LABELS: draw_string(ThemeDB.fallback_font, Vector2(x - 16, foot - 50 * s), _t("sign.hall_room.06"), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#e8dfc8"))
 		"Lens":
-			draw_line(Vector2(x, foot), Vector2(x, foot - 44 * s), Color("#8a7a62"), 4.0 * s)
-			draw_circle(Vector2(x, foot - 58 * s), 15.0 * s, Color(0.85, 0.87, 0.9, 0.85) if not s05_lens_clean else Color(0.7, 0.88, 1.0, 0.35))
-			draw_arc(Vector2(x, foot - 58 * s), 15.0 * s, 0.0, TAU, 24, Color("#b08d57"), 3.0 * s)
-			draw_string(ThemeDB.fallback_font, Vector2(x - 20, foot - 80 * s), _t("sign.hall_room.07"), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#e8dfc8"))
+			draw_line(Vector2(x, foot), Vector2(x, foot - 44 * s), Color("#8f7040"), 4.0 * s)
+			draw_line(Vector2(x - 1 * s, foot), Vector2(x - 1 * s, foot - 44 * s), Color("#d7b878"), 1.2 * s)
+			draw_circle(Vector2(x, foot - 58 * s), 15.0 * s, Color(0.85, 0.86, 0.86, 0.85) if not s05_lens_clean else Color(0.82, 0.90, 0.92, 0.30))
+			if s05_lens_clean:
+				draw_arc(Vector2(x - 4 * s, foot - 62 * s), 8.0 * s, PI * 1.05, PI * 1.6, 8, Color(1, 1, 1, 0.8), 1.5 * s)
+			draw_arc(Vector2(x, foot - 58 * s), 15.0 * s, 0.0, TAU, 24, Color("#a8844e"), 3.0 * s)
+			draw_arc(Vector2(x, foot - 58 * s), 13.6 * s, PI * 0.9, PI * 1.6, 10, Color("#e2c486"), 1.0 * s)
+			if SHOW_LABELS: draw_string(ThemeDB.fallback_font, Vector2(x - 20, foot - 80 * s), _t("sign.hall_room.07"), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#e8dfc8"))
 		"Pile":
 			_draw_s06_pile()
 		"Lamp":
 			if s06_lamp_on:
 				var heap := _s06_piece_floor_pos("body")
 				draw_colored_polygon(PackedVector2Array([Vector2(x + 4 * s, foot - 108 * s), Vector2(heap.x + 40, heap.y - 40), Vector2(heap.x - 30, heap.y + 10)]), Color(1.0, 0.95, 0.75, 0.16))
-			draw_line(Vector2(x, foot), Vector2(x, foot - 120 * s), Color("#8796a2"), 3.0 * s)
-			draw_colored_polygon(PackedVector2Array([Vector2(x - 12 * s, foot - 120 * s), Vector2(x + 12 * s, foot - 120 * s), Vector2(x + 20 * s, foot - 100 * s), Vector2(x - 4 * s, foot - 100 * s)]), Color("#d6c79f"))
-			draw_string(ThemeDB.fallback_font, Vector2(x - 20, foot + 14), _t("sign.hall_room.08"), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color("#e8dfc8"))
+			draw_set_transform(Vector2(x, foot), 0.0, Vector2(1.0, 0.25))
+			draw_circle(Vector2.ZERO, 11.0 * s, Color("#3a3f44"))
+			draw_set_transform(Vector2.ZERO)
+			draw_line(Vector2(x, foot), Vector2(x, foot - 120 * s), Color("#5c646b"), 3.0 * s)
+			draw_line(Vector2(x - 1 * s, foot), Vector2(x - 1 * s, foot - 120 * s), Color("#a7b0b7"), 1.0 * s)
+			draw_colored_polygon(PackedVector2Array([Vector2(x - 12 * s, foot - 120 * s), Vector2(x + 12 * s, foot - 120 * s), Vector2(x + 20 * s, foot - 100 * s), Vector2(x - 4 * s, foot - 100 * s)]), Color("#e4dcc4"))
+			draw_line(Vector2(x - 12 * s, foot - 120 * s), Vector2(x - 4 * s, foot - 100 * s), Color("#f4efe2"), 1.5 * s)
+			if s06_lamp_on:
+				draw_line(Vector2(x - 4 * s, foot - 100 * s), Vector2(x + 20 * s, foot - 100 * s), Color(1.0, 0.92, 0.65), 2.0 * s)
+			if SHOW_LABELS: draw_string(ThemeDB.fallback_font, Vector2(x - 20, foot + 14), _t("sign.hall_room.08"), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color("#e8dfc8"))
 		_:
 			if n.begins_with("Plinth_"):
 				var room := n.substr(7)
-				draw_rect(Rect2(x - 22 * s, foot - 46 * s, 44 * s, 46 * s), Color("#3d4a5a"), true)
-				draw_rect(Rect2(x - 26 * s, foot - 50 * s, 52 * s, 6 * s), Color("#566674"), true)
+				if s05_art.has("plinth"):
+					draw_texture_rect(s05_art["plinth"], Rect2(x - 26 * s, foot - 50 * s, 52 * s, 50 * s), false)
+				else:
+					draw_rect(Rect2(x - 22 * s, foot - 46 * s, 44 * s, 46 * s), Color("#3d4a5a"), true)
+					draw_rect(Rect2(x - 26 * s, foot - 50 * s, 52 * s, 6 * s), Color("#566674"), true)
 				if s07_shelved.get(room, false):
 					_draw_s07_egg(room, Vector2(x, foot - 58 * s), s * 2.2)
-				draw_string(ThemeDB.fallback_font, Vector2(x - 26, foot + 14), _t(["sign.hall.plinth_0", "sign.hall.plinth_1", "sign.hall.plinth_2", "sign.hall.plinth_3"][S07_WINDOW_ROOMS.find(room)]), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color("#e8dfc8"))
+				if SHOW_LABELS: draw_string(ThemeDB.fallback_font, Vector2(x - 26, foot + 14), _t(["sign.hall.plinth_0", "sign.hall.plinth_1", "sign.hall.plinth_2", "sign.hall.plinth_3"][S07_WINDOW_ROOMS.find(room)]), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color("#e8dfc8"))
 
 ## The four hidden things, white and blue (Blue Lake's colours), drawn at `at` with scale `k`.
 func _draw_s07_egg(room: String, at: Vector2, k: float, cv: CanvasItem = null) -> void:
@@ -6005,6 +6502,9 @@ func _update_hall(delta: float) -> void:
 			theater_reveal += delta
 			if theater_reveal > 2.8:
 				theater_reveal = -1.0
+				demo_end_t = 0.0
+		if demo_end_t >= 0.0:
+			demo_end_t += delta
 		return
 	if not (s05_active or s06_active or s07_active or s08_active):
 		return
@@ -6188,18 +6688,38 @@ func _draw_s06_pile() -> void:
 		var p := _s06_piece_floor_pos(piece)
 		match piece:
 			"body":
-				draw_circle(p, 13.0 * s, Color("#64747b"))
-				draw_circle(p, 6.0 * s, Color("#172431"))
+				draw_circle(p + Vector2(2, 3) * s, 13.0 * s, Color(0, 0, 0, 0.25))
+				draw_circle(p, 13.0 * s, Color("#e9e6dc"))
+				draw_circle(p + Vector2(3, 2) * s, 10.0 * s, Color("#d6d2c6"))
+				draw_circle(p + Vector2(-2, 0) * s, 6.0 * s, Color("#6f7d6c"))
+				draw_circle(p + Vector2(-2, 0) * s, 2.8 * s, Color("#121416"))
+				draw_circle(p + Vector2(-6, -5) * s, 2.4 * s, Color(1, 1, 1, 0.9))
 			"head":
-				draw_rect(Rect2(p - Vector2(10, 8) * s, Vector2(20, 16) * s), Color("#9aa7ab"), true)
+				draw_rect(Rect2(p - Vector2(10, 8) * s + Vector2(2, 2) * s, Vector2(20, 16) * s), Color(0, 0, 0, 0.25), true)
+				draw_rect(Rect2(p - Vector2(10, 8) * s, Vector2(20, 16) * s), Color("#3b2a20"), true)
+				draw_rect(Rect2(p - Vector2(10, 8) * s, Vector2(20, 4) * s), Color("#55402f"), true)
+				draw_rect(Rect2(p - Vector2(10, 8) * s, Vector2(20, 16) * s), Color("#b08d57"), false, 1.0)
+				draw_circle(p + Vector2(0, 2) * s, 4.5 * s, Color("#1a1c1e"))
+				draw_arc(p + Vector2(0, 2) * s, 4.5 * s, 0.0, TAU, 16, Color("#c7a96a"), 1.0)
 			"legs_l", "legs_r":
 				var dir := -1.0 if piece == "legs_l" else 1.0
 				for k in range(3):
-					draw_line(p, p + Vector2(dir * (16 + k * 4), -10 + k * 8) * s, Color("#b08d57"), 2.5 * s)
+					var tip := p + Vector2(dir * (16 + k * 4), -10 + k * 8) * s
+					draw_line(p + Vector2(1, 1.5) * s, tip + Vector2(1, 1.5) * s, Color(0, 0, 0, 0.25), 2.5 * s)
+					draw_line(p, tip, Color("#a8844e"), 2.5 * s)
+					draw_line(p, p.lerp(tip, 0.5), Color("#d7b878"), 1.0 * s)
+				draw_circle(p, 2.5 * s, Color("#6d5534"))
 			"eyes":
+				for k in range(7):
+					var a := p + Vector2(-9 + (k % 4) * 6, -3 + (k / 4) * 6) * s
+					var b := p + Vector2(-9 + ((k + 1) % 4) * 6, -3 + ((k + 1) / 4) * 6) * s
+					draw_line(a, b, Color("#8a8d90"), 0.8 * s)
 				for k in range(8):
-					draw_circle(p + Vector2(-9 + (k % 4) * 6, -3 + (k / 4) * 6) * s, 2.2 * s, Color("#2f6fa8"))
-	draw_string(ThemeDB.fallback_font, Vector2(_s05_px(S06_PILE_X, S06_PILE_Z) - 40, foot + 14), _t("sign.hall_room.09"), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color("#e8dfc8"))
+					var q := p + Vector2(-9 + (k % 4) * 6, -3 + (k / 4) * 6) * s
+					draw_circle(q, 2.4 * s, Color(0.78, 0.84, 0.86, 0.85))
+					draw_arc(q, 2.4 * s, 0.0, TAU, 10, Color("#9ea4a8"), 0.8 * s)
+					draw_circle(q + Vector2(-0.8, -0.8) * s, 0.7 * s, Color(1, 1, 1, 0.95))
+	if SHOW_LABELS: draw_string(ThemeDB.fallback_font, Vector2(_s05_px(S06_PILE_X, S06_PILE_Z) - 40, foot + 14), _t("sign.hall_room.09"), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color("#e8dfc8"))
 
 
 func _draw_s06_shadow() -> void:
@@ -6653,7 +7173,7 @@ func _draw_s08_chase() -> void:
 	draw_rect(Rect2(g.x - 12 * s, g.y - 46 * s, 24 * s, 40 * s), Color("#566b7a"), true)
 	draw_circle(Vector2(g.x, g.y - 54 * s), 10.0 * s, Color("#bba88c"))
 	draw_line(Vector2(g.x + 10 * s, g.y - 40 * s), Vector2(g.x + 10 * s + signf(player.position.x - g.x) * 22 * s, g.y - 44 * s), Color("#566b7a"), 4.0 * s)
-	draw_string(ThemeDB.fallback_font, Vector2(g.x - 20, g.y - 72 * s), _t("sign.s08.01"), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#f0c6a5"))
+	if SHOW_LABELS: draw_string(ThemeDB.fallback_font, Vector2(g.x - 20, g.y - 72 * s), _t("sign.s08.01"), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#f0c6a5"))
 	# Like the end of an old cartoon: a circle closing in on Graham as she runs, until it is all black.
 	var r := _s08_iris_radius()
 	if s08_black_time >= 0.0 or r < 2.0:
@@ -7183,6 +7703,13 @@ func _dlg_apply_line() -> void:
 		else:
 			color = Color("#ffe6a8")
 	dialogue_view.add_theme_color_override("font_color", color)
+	var face: Font = font_speech
+	if colon <= 0:
+		face = font_narration
+	elif text.begins_with("LAN"):
+		face = font_lan
+	if face:
+		dialogue_view.add_theme_font_override("font", face)
 
 ## True while the current text still has another line after this one.
 func _dlg_has_more() -> bool:
@@ -7201,8 +7728,11 @@ func _dlg_page() -> void:
 		return
 	if _dlg_has_more():
 		dlg_index += 1
+		glyph_dialogue_pages += 1
 		_dlg_apply_line()
+		_sfx_page()
 		return
+	glyph_dialogue_pages += 1
 	dlg_wait_ack = false
 
 ## For sequences that used to run on a timer: show the text and wait until the player has read it
@@ -7246,7 +7776,7 @@ func _update_dialogue_view(delta: float) -> void:
 		return
 	if dialogue_needs_e:
 		if dialogue_more:
-			dialogue_more.visible = _dlg_e_continues() and fmod(Time.get_ticks_msec() * 0.001, 1.0) < 0.7
+			dialogue_more.visible = _dlg_e_continues() if not DEBUG_HUD else (_dlg_e_continues() and fmod(Time.get_ticks_msec() * 0.001, 1.0) < 0.7)
 		return
 	if dlg_index < dlg_lines.size() - 1:
 		var hold := 0.7 + 0.035 * n + float(dlg_lines[dlg_index + 1].pause)
@@ -7305,6 +7835,7 @@ func _update_interaction_hint() -> void:
 			var shown: Rect2 = CLOSEUP_RECTS[_closeup_kind()]
 			interaction_hint_label.text = closeup_hint
 			interaction_hint_label.position = Vector2(shown.get_center().x - 7.0 * closeup_hint.length(), shown.end.y + 8.0)
+			hint_anchor = Vector2(shown.get_center().x, shown.end.y + 22.0)
 			interaction_hint_label.show()
 		return
 	if blue_lake_active:
@@ -7317,6 +7848,7 @@ func _update_interaction_hint() -> void:
 		elif s05_active and chalk_hover_target == "Window":
 			interaction_hint_label.text = _t("hint.s05.01")
 		interaction_hint_label.position = get_viewport().get_mouse_position() + Vector2(14, -22)
+		hint_anchor = get_viewport().get_mouse_position() + Vector2(22, -18)
 		interaction_hint_label.show()
 		return
 	if s03_active and s03_ride_active:
@@ -7326,15 +7858,24 @@ func _update_interaction_hint() -> void:
 		else:
 			interaction_hint_label.text = _t("hint.s02.04") if ride_item.name == "BonsaiPot" else _t("hint.shared.07")
 			interaction_hint_label.position = Vector2(s03_ride_x - 20.0, 398.0)
+			hint_anchor = Vector2(s03_ride_x, 405.0)
 			interaction_hint_label.show()
 		return
 	if space_prompt_visible:
 		interaction_hint_label.text = _t("hint.general.02")
 		interaction_hint_label.position = Vector2(500, 455)
+		hint_anchor = player.position + Vector2(0, -78) if player else Vector2(560, 440)
 		interaction_hint_label.show()
 		return
 	var nearest := _get_nearest_interactable()
 	if nearest.is_empty():
+		# The far door after the swap is not an interactable of its own: "E 出门" lives here.
+		if s03_active and s03_crossed and absf(player.position.x - _s03_far_door_x()) <= 70.0:
+			interaction_hint_label.text = _t("hint.s03.exit")
+			interaction_hint_label.position = Vector2(_s03_far_door_x() - 28.0, 330.0)
+			hint_anchor = Vector2(_s03_far_door_x(), 338.0)
+			interaction_hint_label.show()
+			return
 		interaction_hint_label.hide()
 		return
 	interaction_hint_label.text = _t("hint.general.04")
@@ -7378,7 +7919,221 @@ func _update_interaction_hint() -> void:
 			interaction_hint_label.text = _t("hint.s04.12")
 	var hint_y: float = nearest.get("hint_y", nearest.position.y - nearest.radius * 0.55)
 	interaction_hint_label.position = Vector2(nearest.position.x - 28.0, hint_y)
+	hint_anchor = Vector2(nearest.position.x, hint_y + 8.0)
 	interaction_hint_label.show()
+
+## --- Key glyphs (2026-11-11, user) ------------------------------------------------------------
+## No words next to the keys. When something can be done, only the key shows, drawn small like a
+## pencil sketch, and it moves in its own rhythm:
+##   E      a restless double twitch, like a pulse or an eyelid, then rest
+##   Space  dips and sends out a ripple (it is the blue lake)
+##   mouse  the left button presses itself (only inside close-ups; in the hall the chalk cursor is enough)
+##   WASD   the four keys tap in turn, as if looking around; W/S and A/D alternate
+## Moving keys disappear once the player has moved in that close-up. "E 收起" (put the close-up
+## away) shows only once in the whole game, and only after the player has stood in a close-up a while.
+
+## Splits a hint like "E 碰一碰　　WASD 移动手" into [[key, verb], ...].
+func _glyph_segments(text: String) -> Array:
+	var out: Array = []
+	for raw in text.replace("　", "  ").split("  ", false):
+		var seg := String(raw).strip_edges()
+		if seg == "":
+			continue
+		var key := ""
+		var rest := seg
+		var upper := seg.to_upper()
+		if upper.begins_with("SPACE"):
+			key = "SPACE"
+			rest = seg.substr(5)
+		elif upper.begins_with("WASD"):
+			key = "WASD"
+			rest = seg.substr(4)
+		elif seg.begins_with("方向键"):
+			key = "WASD"
+			rest = seg.substr(3)
+		elif upper.begins_with("W/S"):
+			key = "WS"
+			rest = seg.substr(3)
+		elif upper.begins_with("A/D"):
+			key = "AD"
+			rest = seg.substr(3)
+		elif seg.begins_with("左键"):
+			key = "MOUSE"
+			rest = seg.substr(2)
+		elif upper.begins_with("E") and (seg.length() == 1 or seg.substr(1, 1) in [" ", "："]):
+			key = "E"
+			rest = seg.substr(1)
+		if key != "":
+			out.append([key, rest.strip_edges()])
+	return out
+
+func _glyph_pick() -> Array:
+	# -> [key, anchor] or [] for nothing to show
+	if not interaction_hint_label or not interaction_hint_label.visible:
+		# Nothing to touch here. If she has stood still a long while and has never walked in this place,
+		# the movement keys show at her feet (the opening; and inside the S05 mural, where S walks her out).
+		if closeup == "" and player and glyph_idle_t >= 8.0:
+			var in_mural := S05_ENABLED and s05_active and s05_room == "hall" and _s05_in_painting()
+			if in_mural and not glyph_move_taught.get("mural", false):
+				return ["WS", player.position + Vector2(0, 16)]
+			if not in_mural and not glyph_move_taught.get("room", false):
+				return ["WASD", player.position + Vector2(0, 30)]
+		return []
+	if dialogue_needs_e and _dlg_e_continues():
+		return []   # the dialogue's own glyph takes over
+	var in_closeup := closeup != ""
+	var kind := _closeup_kind() if in_closeup else "room"
+	var hand_mode := in_closeup and closeup in HAND_CLOSEUPS
+	for seg in _glyph_segments(interaction_hint_label.text):
+		var key: String = seg[0]
+		var verb: String = seg[1]
+		if verb.contains("收起"):
+			# putting a close-up (or the chalk) away: ESC, shown once, after a while
+			if glyph_close_taught or glyph_closeup_t < 6.0:
+				continue
+			return ["ESC" if key == "E" else key, hint_anchor]
+		if hand_mode and key in ["E", "WASD", "WS", "AD"]:
+			continue   # the hand itself shows what can be touched
+		if key in ["WASD", "WS", "AD"]:
+			if glyph_move_taught.get(kind, false):
+				continue
+			return [key, hint_anchor]
+		if key == "MOUSE":
+			if in_closeup:
+				return [key, hint_anchor]
+			continue
+		return [key, hint_anchor]
+	return []
+
+func _update_key_glyph(delta: float) -> void:
+	if not key_glyph_node:
+		return
+	# close-up bookkeeping: how long this one has been open; closing one teaches "E 收起"
+	if closeup != glyph_prev_closeup:
+		if glyph_prev_closeup != "" and closeup == "":
+			glyph_close_taught = true
+		glyph_closeup_t = 0.0
+		glyph_prev_closeup = closeup
+	elif closeup != "":
+		glyph_closeup_t += delta
+	var moving := Input.is_action_pressed("move_left") or Input.is_action_pressed("move_right") \
+		or Input.is_action_pressed("move_up") or Input.is_action_pressed("move_down")
+	var in_mural_now := closeup == "" and S05_ENABLED and s05_active and s05_room == "hall" and _s05_in_painting()
+	if moving:
+		glyph_move_taught[_closeup_kind() if closeup != "" else ("mural" if in_mural_now else "room")] = true
+	if moving or closeup != "" or (player and player.input_locked) or _dlg_e_continues():
+		glyph_idle_t = 0.0
+	else:
+		glyph_idle_t += delta
+	var pick := _glyph_pick()
+	var want := "" if pick.is_empty() else String(pick[0])
+	if want != "" and want == glyph_key:
+		glyph_anchor = glyph_anchor.lerp(pick[1], minf(1.0, delta * 14.0))
+		glyph_wait += delta
+		if glyph_wait >= 0.35:
+			glyph_alpha = minf(1.0, glyph_alpha + delta * 4.0)
+			glyph_t += delta
+	elif glyph_alpha > 0.0:
+		glyph_alpha = maxf(0.0, glyph_alpha - delta * 8.0)   # fade the old one out first
+	else:
+		glyph_key = want
+		glyph_wait = 0.0
+		glyph_t = 0.0
+		if want != "":
+			glyph_anchor = pick[1]
+	key_glyph_node.queue_redraw()
+
+## A keycap drawn like a quick pencil sketch: a slightly uneven box with a thicker bottom edge.
+func _glyph_cap(ci: CanvasItem, center: Vector2, size: Vector2, label: String, a: float, blue := false) -> void:
+	var h := size * 0.5
+	var wob := [Vector2(-0.6, 0.4), Vector2(0.5, -0.5), Vector2(0.7, 0.6), Vector2(-0.4, -0.3)]
+	var pts := PackedVector2Array([
+		center + Vector2(-h.x, -h.y) + wob[0], center + Vector2(h.x, -h.y) + wob[1],
+		center + Vector2(h.x, h.y) + wob[2], center + Vector2(-h.x, h.y) + wob[3]])
+	var fill := Color(0.0, 0.47, 0.84, 0.55 * a) if blue else Color(0.05, 0.05, 0.07, 0.5 * a)
+	var line := Color(0.97, 0.97, 1.0, 0.95 * a) if blue else Color(0.88, 0.86, 0.8, 0.9 * a)
+	ci.draw_colored_polygon(pts, fill)
+	var loop := pts.duplicate()
+	loop.append(pts[0])
+	ci.draw_polyline(loop, line, 1.3)
+	ci.draw_line(pts[3] + Vector2(1, 2), pts[2] + Vector2(-1, 2), Color(line, line.a * 0.55), 2.0)
+	if label != "":
+		var font := ThemeDB.fallback_font
+		var fs := 13 if label.length() == 1 else 10
+		var sz := font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs)
+		ci.draw_string(font, center + Vector2(-sz.x * 0.5, sz.y * 0.32), label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, line)
+
+## E's twitch: two quick hops (lub-dub), a tiny restless shake while it hops, then rest.
+func _glyph_twitch(t: float, period := 1.9, amp := 5.0) -> Vector2:
+	var p := fmod(t, period)
+	var y := 0.0
+	if p < 0.16:
+		y = -sin(PI * p / 0.16) * amp
+	elif p > 0.22 and p < 0.36:
+		y = -sin(PI * (p - 0.22) / 0.14) * amp * 0.55
+	var x := 0.0
+	if p < 0.36:
+		x = sin(t * 75.0) * 0.8
+	return Vector2(x, y)
+
+func _draw_key_glyphs() -> void:
+	var ci := key_glyph_node
+	# the dialogue's "next line" mark
+	if dialogue_more and dialogue_more.visible and not DEBUG_HUD:
+		var at := dlg_base_pos + Vector2(678, 72)
+		var tt := Time.get_ticks_msec() * 0.001
+		if glyph_dialogue_pages < 4:
+			_glyph_cap(ci, at + _glyph_twitch(tt, 2.2, 3.0), Vector2(17, 17), "E", 0.85)
+		else:
+			ci.draw_circle(at, 2.4, Color(1, 1, 1, 0.25 + 0.35 * (0.5 + 0.5 * sin(tt * 2.6))))
+	if glyph_alpha <= 0.0 or glyph_key == "":
+		return
+	var a := glyph_alpha
+	var c := Vector2(clampf(glyph_anchor.x, 30.0, 1122.0), clampf(glyph_anchor.y, 74.0, 630.0))
+	var t := glyph_t
+	match glyph_key:
+		"E":
+			_glyph_cap(ci, c + _glyph_twitch(t), Vector2(21, 21), "E", a)
+		"ESC":
+			_glyph_cap(ci, c + _glyph_twitch(t, 2.4, 3.0), Vector2(34, 19), "Esc", a)
+		"SPACE":
+			var ps := fmod(t, 2.4)
+			var dip := sin(PI * ps / 0.25) * 2.0 if ps < 0.25 else 0.0
+			if ps < 1.4:
+				var k := ps / 1.4
+				var ring := PackedVector2Array()
+				for i in range(33):
+					var ang := TAU * i / 32.0
+					ring.append(c + Vector2(cos(ang) * (30.0 + 46.0 * k), sin(ang) * (10.0 + 14.0 * k) + 4.0))
+				ci.draw_polyline(ring, Color(0.97, 0.97, 1.0, 0.5 * a * (1.0 - k)), 1.2)
+			_glyph_cap(ci, c + Vector2(0, dip), Vector2(58, 18), "SPACE", a, true)
+		"MOUSE":
+			var pm := fmod(t, 1.5)
+			var press := pm < 0.18
+			var m := c + Vector2(0, 1.0 if press else 0.0)
+			var body := Rect2(m - Vector2(9, 12), Vector2(18, 24))
+			ci.draw_rect(body, Color(0.05, 0.05, 0.07, 0.5 * a))
+			ci.draw_rect(body, Color(0.88, 0.86, 0.8, 0.9 * a), false, 1.3)
+			ci.draw_line(m + Vector2(0, -12), m + Vector2(0, -3), Color(0.88, 0.86, 0.8, 0.8 * a), 1.0)
+			ci.draw_line(m + Vector2(-9, -3), m + Vector2(9, -3), Color(0.88, 0.86, 0.8, 0.8 * a), 1.0)
+			if press:
+				ci.draw_rect(Rect2(m + Vector2(-8, -11), Vector2(7.5, 7.5)), Color(0.88, 0.86, 0.8, 0.75 * a))
+		"WASD":
+			var order := ["W", "D", "S", "A"]
+			var offs := {"W": Vector2(0, -15), "A": Vector2(-17, 2), "S": Vector2(0, 2), "D": Vector2(17, 2)}
+			var pw := fmod(t, 1.8)
+			var on := int(pw / 0.22) if pw < 0.88 else -1
+			for k in ["W", "A", "S", "D"]:
+				var tap: bool = on >= 0 and order[on] == k
+				_glyph_cap(ci, c + offs[k] + Vector2(0, 2.0 if tap else 0.0), Vector2(15, 15), k, a * (1.0 if tap else 0.6))
+		"WS", "AD":
+			var keys := ["W", "S"] if glyph_key == "WS" else ["A", "D"]
+			var offs2 := [Vector2(0, -9), Vector2(0, 9)] if glyph_key == "WS" else [Vector2(-10, 0), Vector2(10, 0)]
+			var p2 := fmod(t, 1.6)
+			var on2 := 0 if p2 < 0.2 else (1 if p2 > 0.8 and p2 < 1.0 else -1)
+			for i in range(2):
+				var tap2 := on2 == i
+				_glyph_cap(ci, c + offs2[i] + Vector2(0, 2.0 if tap2 else 0.0), Vector2(15, 15), keys[i], a * (1.0 if tap2 else 0.6))
 
 func _update_chalk_hover() -> void:
 	var previous := chalk_hover_target
@@ -7748,6 +8503,7 @@ func _s05_lens_step(dir: int) -> void:
 		_show_dialogue(_t("s05.eyepiece.02"))
 		return
 	s05_lens_notch = to
+	_sfx_play("lens_notch", -6.0)
 	chapter_state.mark_event(&"s05_lens_moved")
 	if s07_active:
 		_show_dialogue(_s07_telescope_text())
@@ -8715,3 +9471,381 @@ func _draw_s08_mouse() -> void:
 		return
 	var s := _s05_scale(s08_mouse.y)
 	_draw_mouse(self, _s08_mouse_screen(), 1.3 * s, s08_mouse_dir, 1.0, 0.0, s08_mouse_on)
+
+
+## --- Sound ---------------------------------------------------------------------------------------
+## Everything here watches the game's state and plays the matching sound (scripts/sfx.gd); the only
+## direct calls from elsewhere are the ones a state change can't see: a finger touching something in a
+## close-up, a dialogue page, a chalk click, the lens notching, the menu. Nothing in here changes play.
+const SFX_STEP_LENGTH := 36.0          # pixels of walking between footsteps
+const SFX_SCURRY_EVERY := 0.45         # seconds between the mouse's little runs
+const SFX_CLOSEUP_MATERIAL := {
+	"photo": "paper", "map": "paper", "clocks": "frame", "door": "frame", "eye": "frame",
+	"guard": "cloth", "narcissus": "frame", "venus": "stone", "lan": "chalk", "bench": "paper",
+	"smear": "paper", "girl": "frame", "window": "glass", "visitor": "cloth", "twins": "frame",
+	"swap": "", "eyepiece": "glass", "cleaner": "cloth", "rack": "glass", "pile": "frame", "mural": "stone"
+}
+## What each close-up animation sounds like when it starts (the hyper-real inserts add their own).
+const SFX_ANIM_START := {
+	"key": "chalk_paper", "turn": "lamp_angle", "door": "key_turn", "glove": "glove_off", "ripple": "touch_water",
+	"pose": "touch_stone", "mirror_pose": "touch_stone", "face": "touch_cloth", "swap": "door_handle",
+	"snip": "touch_glass", "dab": "chalk_canvas", "heads": "touch_cloth", "giant": "touch_cloth", "lamp": "bulb_screw",
+	"shovel": "scrape_concrete", "pages": "closeup_open_paper", "tail": "mouse_scurry", "switch": "lamp_switch",
+	"peel": "label_peel", "reach": "touch_glass", "take": "touch_glass", "chalk": "touch_paper", "sponge": "touch_glass",
+	"kent": "touch_frame"
+}
+var sfx = null                          # scripts/sfx.gd
+var sfx_prev := {}                      # state watched last frame, by key
+var sfx_step_dist := 30.0               # the first step comes almost at once
+var sfx_scurry_t := 0.0
+var sfx_belt_was := false
+var sfx_room := ""
+
+func _build_sfx() -> void:
+	sfx = SfxScript.new()
+	sfx.name = "Sfx"
+	add_child(sfx)
+
+func _sfx_play(sound: String, volume_db: float = 0.0, pitch: float = 1.0, variant: int = -1, min_gap: float = 0.0) -> void:
+	if sfx:
+		sfx.play(sound, volume_db, pitch, 0.05, variant, min_gap)
+
+## True the frame a watched value changes (the first look only stores it).
+func _sfx_changed(key: String, value) -> bool:
+	if not sfx_prev.has(key):
+		sfx_prev[key] = value
+		return false
+	if sfx_prev[key] == value:
+		return false
+	sfx_prev[key] = value
+	return true
+
+## True the frame a watched condition becomes true.
+func _sfx_rise(key: String, value: bool) -> bool:
+	var was: bool = bool(sfx_prev.get(key, value))
+	sfx_prev[key] = value
+	return value and not was
+
+func _sfx_room_now() -> String:
+	if scene_state == "theater" or theater_reveal >= 0.0:
+		return "theater"
+	if s07_active and s07_room != "hall":
+		return s07_room
+	if s01_active:
+		return "s01"
+	if s02_active or s03_active:
+		return "s02"
+	if s04_active or (s05_active and s05_room == "window"):
+		return "s04"
+	if s05_active or s06_active or s07_active or s08_active:
+		return "s05"
+	return ""
+
+func _sfx_surface() -> String:
+	if scene_state == "theater":
+		return "wood"
+	var room := _sfx_room_now()
+	match room:
+		"s01":
+			return "carpet"
+		"s02":
+			if not s03_crossed and player and player.position.x >= S02_BELT_START:
+				return "belt"
+			return "carpet"
+		"s04":
+			return "wood"
+		"theater":
+			return "wood"
+	return "concrete"
+
+func _sfx_closeup(opening: bool) -> void:
+	var kind := _closeup_kind()
+	var mat: String = SFX_CLOSEUP_MATERIAL.get(kind, "frame")
+	if mat == "":
+		return
+	_sfx_play(("closeup_open_" if opening else "closeup_close_") + mat, -4.0 if opening else -8.0)
+
+## A finger (E / the hand) touching something inside a close-up.
+func _sfx_touch() -> void:
+	var kind := _closeup_kind()
+	var mat: String = SFX_CLOSEUP_MATERIAL.get(kind, "frame")
+	if closeup == "narcissus" and _narc_spot_at(closeup_hand) == "water":
+		mat = "water"
+	if mat in ["", "chalk"]:
+		mat = "paper"
+	_sfx_play("touch_" + mat, -6.0)
+
+## The chalk landing on something (not hovering: only the click sounds).
+func _sfx_chalk(surface: String) -> void:
+	_sfx_play("chalk_" + surface, -6.0, 1.0, -1, 0.08)
+
+func _sfx_chalk_room_click() -> void:
+	if chalk_hover_target == "":
+		return
+	if chalk_hover_target.begins_with("Signal"):
+		_sfx_chalk("canvas")
+	elif chalk_hover_target == "VenusEye":
+		_sfx_chalk("stone")
+	elif chalk_hover_target == "S04Mouse":
+		_sfx_play("touch_cloth", -6.0)
+	elif chalk_hover_target.begins_with("MuralWindow"):
+		_sfx_chalk("canvas")
+	else:
+		_sfx_chalk("glass")
+
+func _sfx_page() -> void:
+	if dlg_lines.is_empty():
+		return
+	var text: String = dlg_lines[dlg_index].text
+	_sfx_play("page_chalk" if text.begins_with("LAN") else "page_paper", -14.0)
+
+func _sfx_menu_move() -> void:
+	_sfx_play("ui_move", -10.0, 1.0, -1, 0.05)
+
+func _sfx_menu_confirm() -> void:
+	_sfx_play("ui_confirm", -8.0)
+
+func _update_sfx(delta: float) -> void:
+	if sfx == null:
+		return
+	# --- the room's own sound ------------------------------------------------------------------
+	var room := _sfx_room_now()
+	if room != sfx_room:
+		sfx_room = room
+		match room:
+			"s01":
+				sfx.layer("room", "amb_s01", 0.9)
+			"s02":
+				sfx.layer("room", "amb_s02", 0.8)
+			"s05":
+				sfx.layer("room", "amb_s05", 0.7)
+			"theater":
+				sfx.layer("room", "amb_theater", 0.6)
+			"":
+				sfx.stop_layer("room")
+	if room == "s04":
+		sfx.layer("room", "amb_s04_bright", 0.6 * (1.0 - s04_win_t), 1.5)
+		sfx.layer("room2", "amb_s04_dark", 0.7 * s04_win_t, 1.5)
+	else:
+		sfx.stop_layer("room2")
+	if room == "s01":
+		sfx.layer("hum", "amb_hum", 0.0 if s01_lamp_fixed else 0.45, 1.2)
+	else:
+		sfx.stop_layer("hum")
+	if s01_eyelid_closed:
+		sfx.cut(0.3)
+	# --- the belt ------------------------------------------------------------------------------
+	var belt_on := room == "s02" and not s03_crossed and scene_state == "gallery" and not (s02_active and s02_completion_started and not s03_active)
+	if belt_on and player:
+		var k := clampf((player.position.x - 300.0) / (S02_BELT_FULL - 300.0), 0.0, 1.0)
+		sfx.layer("belt", "belt_loop", lerpf(0.10, 0.5, k), 2.0)
+	elif sfx_belt_was:
+		sfx.stop_layer("belt", 1.2)
+		if room == "s02":
+			_sfx_play("belt_stop", -4.0)
+	sfx_belt_was = belt_on
+	# --- footsteps -----------------------------------------------------------------------------
+	var walking: bool = player != null and not player.input_locked and closeup == "" and not transition_started and player.velocity.length() > 20.0
+	if walking:
+		sfx_step_dist += player.velocity.length() * delta
+		if sfx_step_dist >= SFX_STEP_LENGTH:
+			sfx_step_dist = 0.0
+			var vol := -15.0   # footsteps are the most frequent sound: keep them well under everything else
+			var pitch := 1.0
+			if s05_active and _s05_in_painting():
+				vol = -26.0
+				pitch = 1.25
+			elif room == "s05" and player.position.y < S05_NEAR_Y - 60.0:
+				vol = -19.0   # farther into the hall: smaller, farther
+			_sfx_play("step_" + _sfx_surface(), vol, pitch)
+	else:
+		sfx_step_dist = SFX_STEP_LENGTH * 0.8
+	# --- the lake ------------------------------------------------------------------------------
+	if _sfx_changed("lake", blue_lake_active):
+		sfx.underwater(blue_lake_active)
+		_sfx_play("lake_dive" if blue_lake_active else "lake_surface", -6.0, 1.0, -1, 1.2)
+	# --- close-ups and what happens inside them ------------------------------------------------
+	if _sfx_changed("closeup", closeup) and closeup != "":
+		_sfx_closeup(true)
+	if _sfx_rise("closing", closeup_closing):
+		_sfx_closeup(false)
+	if _sfx_changed("anim", closeup_anim) and closeup_anim != "":
+		var start: String = SFX_ANIM_START.get(closeup_anim, "")
+		if start != "":
+			var variant := -1
+			if closeup_anim == "door":
+				variant = 0
+			elif closeup_anim == "turn":
+				variant = 0
+			_sfx_play(start, -4.0, 1.0, variant)
+	if _sfx_rise("door2", closeup_anim == "door" and closeup_anim_t >= 0.45):
+		_sfx_play("key_turn", -4.0, 1.0, 1)
+	if _sfx_rise("door3", closeup_anim == "door" and closeup_anim_t >= 0.66):
+		_sfx_play("door_rust" if s01_melt >= 1 else "door_hinge", -6.0)
+	if _sfx_rise("swap2", closeup_anim == "swap" and closeup_anim_t >= 0.3):
+		_sfx_play("door_hinge", -8.0)
+	# a hyper-real insert: the room goes dead and only its own close, dry sound is left
+	var now := _s01_hyper_now()
+	var hyper: String = now[0] if not now.is_empty() else ""
+	if _sfx_changed("hyper", hyper) and hyper != "":
+		sfx.cut(1.1)
+		_sfx_play("hyper_" + hyper, 0.0, 1.0, -1, 0.5)
+	# --- S01 -----------------------------------------------------------------------------------
+	if _sfx_rise("s01_chalk", s01_has_chalk):
+		_sfx_play("take_chalk", -4.0)
+	if _sfx_rise("s01_key", s01_has_key):
+		_sfx_play("take_key", -4.0)
+	if _sfx_rise("s01_lamp", s01_lamp_fixed):
+		_sfx_play("bulb_on", -6.0)
+	if _sfx_rise("s01_snow", s01_snow_out):
+		_sfx_play("touch_cloth", -8.0)
+	if _sfx_changed("s01_melt", s01_melt) and s01_melt == 1:
+		_sfx_play("touch_water", -6.0)
+	# --- S02 / S03 -----------------------------------------------------------------------------
+	if _sfx_rise("figure", s02_figure_alpha > 0.15):
+		_sfx_play("figure_water", -12.0)
+	if _sfx_rise("s03_lampfix", s03_lamp_fixed):
+		_sfx_play("bulb_screw", -6.0)
+		get_tree().create_timer(0.85).timeout.connect(func(): _sfx_play("bulb_on", -6.0))
+	if _sfx_changed("s03_angle", s03_lamp_angle) and s03_lamp_fixed:
+		_sfx_play("lamp_angle", -4.0, 1.0, s03_lamp_angle)
+	if _sfx_rise("s03_eye", s03_eye_lit):
+		_sfx_play("eye_lit", -6.0)
+	if _sfx_rise("s03_arm_l", s03_left_installed) or _sfx_rise("s03_arm_r", s03_right_installed):
+		_sfx_play("arm_install", -4.0)
+	if _sfx_rise("s03_mirror", s03_mirror_held):
+		_sfx_play("mirror_rise", -6.0)
+	if _sfx_rise("s03_leaves", s03_leaves_fallen):
+		_sfx_play("chalk_dust", -6.0)
+	if _sfx_rise("s03_pot", s03_pot_on_belt):
+		_sfx_play("scrape_concrete", -6.0)
+	# --- S04 -----------------------------------------------------------------------------------
+	if _sfx_changed("s04_window", s04_window):
+		_sfx_play("curtain", -6.0)
+	if _sfx_changed("s04_uv", s04_uv_on):
+		_sfx_play("uv_on" if s04_uv_on else "uv_off", -8.0)
+	if _sfx_rise("s04_frame", s04_frame_installed):
+		_sfx_play("frame_install", -4.0)
+	if _sfx_rise("s04_handle", s04_handle_found):
+		_sfx_play("handle_found", -6.0)
+	if _sfx_rise("s04_ribo", s04_has_riboflavin):
+		_sfx_play("touch_glass", -6.0)
+	if _sfx_rise("s04_starry", s04_starry_repaired):
+		_sfx_play("page_paper", -8.0)
+	if _sfx_rise("s04_girl_out", s04_girl_out):
+		_sfx_play("touch_frame", -6.0)
+	if _sfx_changed("s04_dabs", s04_dabs.size()) and s04_dabs.size() > 0:
+		_sfx_play("touch_cloth", -12.0)
+	# --- the mouse (all four acts) -------------------------------------------------------------
+	if s04_mouse == "eating":
+		sfx.layer("mouse", "mouse_gnaw", 0.45, 2.0)
+	else:
+		sfx.stop_layer("mouse", 2.0)
+	var scurrying := s04_mouse in ["fleeing", "running", "pacing", "escaping"] \
+			or (s03_crossed and s02_mouse_run < 600.0 and room == "s02") \
+			or (s08_mouse_on and s08_active and theater_reveal < 0.0)
+	if scurrying:
+		sfx_scurry_t += delta
+		if sfx_scurry_t >= SFX_SCURRY_EVERY:
+			sfx_scurry_t = 0.0
+			_sfx_play("mouse_scurry", -18.0 if room == "s02" else -13.0)
+	else:
+		sfx_scurry_t = SFX_SCURRY_EVERY
+	if _sfx_rise("s08_bucket", s08_mouse_on):
+		_sfx_play("bucket_tip", -4.0)
+	# --- S05–S08 -------------------------------------------------------------------------------
+	if _sfx_rise("s05_window", s05_window_open):
+		_sfx_play("window_open", -4.0)
+	if _sfx_rise("s05_label", s05_labeled):
+		_sfx_play("label_peel", -8.0)
+	if _sfx_rise("s05_cell", s05_cell_seen):
+		_sfx_play("touch_glass", -8.0)
+	if _sfx_changed("s06_lamp", s06_lamp_on):
+		_sfx_play("lamp_switch", -4.0)
+	if _sfx_rise("s06_card", s06_has_card):
+		_sfx_play("page_paper", -6.0)
+	if _sfx_changed("s06_drag", s06_drag) and s06_drag == "":
+		_sfx_play("scrape_concrete", -8.0)
+	var ok_pieces := 0
+	if s06_active and closeup == "pile":
+		for piece in S06_PIECES:
+			if _s06_piece_ok(piece):
+				ok_pieces += 1
+	if _sfx_changed("s06_ok", ok_pieces) and ok_pieces > int(sfx_prev.get("s06_ok_prev", 0)):
+		_sfx_play("shadow_lock", -6.0)
+	sfx_prev["s06_ok_prev"] = ok_pieces
+	if _sfx_rise("s06_clean", s06_case_clean):
+		_sfx_play("closeup_open_cloth", -8.0)
+	if _sfx_rise("s06_sensor", s06_sensor_revealed):
+		_sfx_play("eye_lit", -8.0)
+	if _sfx_changed("s06_marks", s06_lens_marked.size()) and s06_lens_marked.size() > 0:
+		_sfx_chalk("glass")
+	if _sfx_changed("s07_found", s07_found.size()) and s07_found.size() > 0:
+		_sfx_play("take_chalk", -6.0)
+	if _sfx_changed("s07_shelved", s07_shelved.size()) and s07_shelved.size() > 0:
+		_sfx_play("put_wood", -6.0)
+	if _sfx_rise("s07_travel", s07_travel_anim >= 0.0):
+		_sfx_play("window_open", -10.0, 1.3)
+	if _sfx_rise("s08_stolen", s08_stolen):
+		_sfx_play("touch_glass", -4.0)
+	if _sfx_rise("theater", theater_reveal >= 0.0):
+		_sfx_play("stage_light", -2.0)
+
+
+## --- Fonts ---------------------------------------------------------------------------------------
+## Each face falls back to the system font for anything outside its subset, so a rare character in a
+## new line never shows as a box again.
+func _load_fonts() -> void:
+	var system_font := load(UI_FONT_PATH) as Font
+	font_speech = _load_face(FONT_SPEECH_PATH, system_font)
+	font_narration = _load_face(FONT_NARRATION_PATH, system_font)
+	font_lan = _load_face(FONT_LAN_PATH, system_font)
+	var ui_font: Font = font_speech if font_speech else system_font
+	if ui_font:
+		ThemeDB.fallback_font = ui_font
+
+func _load_face(path: String, fallback: Font) -> Font:
+	if not ResourceLoader.exists(path):
+		return fallback
+	var f := load(path) as Font
+	if f == null:
+		return fallback
+	if fallback and f is FontFile:
+		var ff := f as FontFile
+		var fb: Array[Font] = []
+		fb.append(fallback)
+		ff.fallbacks = fb
+	return f
+
+func _s01_art_on() -> bool:
+	return s01_art.has("room")
+
+## Draws one of the S01 art images into a rect (the images are 2x).
+func _s01_art_draw(k: String, r: Rect2) -> bool:
+	if not s01_art.has(k):
+		return false
+	draw_texture_rect(s01_art[k], r, false)
+	return true
+
+## The S04 images are the bright (cone) version; this tints them toward the dark (rod) version.
+func _s04_tint(a: float = 1.0) -> Color:
+	return Color(1, 1, 1, a).lerp(Color(0.5, 0.56, 0.66, a), s04_win_t)
+
+## --- Playtest build: title card and end card ------------------------------------------------------
+func _draw_demo_cards(ci: CanvasItem) -> void:
+	var font: Font = font_narration if font_narration else ThemeDB.fallback_font
+	if demo_title_t >= 0.0:
+		var a := 1.0 if demo_title_t < 2.6 else clampf(1.0 - (demo_title_t - 2.6) / 1.2, 0.0, 1.0)
+		if a <= 0.0:
+			demo_title_t = -1.0
+		else:
+			ci.draw_rect(Rect2(0, 0, 1152, 648), Color(0.02, 0.025, 0.035, a), true)
+			var ta := clampf(demo_title_t / 0.8, 0.0, 1.0) * a
+			ci.draw_string(font, Vector2(0, 300), _t("demo.title"), HORIZONTAL_ALIGNMENT_CENTER, 1152, 44, Color(0.90, 0.88, 0.82, ta))
+			ci.draw_string(font, Vector2(0, 342), _t("demo.subtitle"), HORIZONTAL_ALIGNMENT_CENTER, 1152, 16, Color(0.62, 0.66, 0.72, ta))
+	if demo_end_t >= 0.0:
+		var e := clampf(demo_end_t / 1.5, 0.0, 1.0)
+		ci.draw_rect(Rect2(0, 0, 1152, 648), Color(0.02, 0.025, 0.035, 0.75 * e), true)
+		ci.draw_string(font, Vector2(0, 300), _t("demo.end_1"), HORIZONTAL_ALIGNMENT_CENTER, 1152, 26, Color(0.90, 0.88, 0.82, e))
+		var e2 := clampf((demo_end_t - 1.2) / 1.2, 0.0, 1.0)
+		ci.draw_string(font, Vector2(0, 340), _t("demo.end_2"), HORIZONTAL_ALIGNMENT_CENTER, 1152, 16, Color(0.62, 0.66, 0.72, e2))

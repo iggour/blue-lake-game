@@ -218,6 +218,10 @@ func _run() -> void:
 	_check(main.player.position.x > 900.0, "Graham now stands at the far door (x=%d)" % main.player.position.x)
 	_check(main.player.push_x == 0.0, "the belt has stopped")
 	await _shot("s03_12_crossed")
+	for i in range(240):   # the door's close-up (1.6 s) and the line after it have to finish first
+		if main.interaction_hint_label.text == "E 出门":
+			break
+		await process_frame
 	_check(main.interaction_hint_label.text == "E 出门", "at the far door, E leaves (%s)" % main.interaction_hint_label.text)
 	await _press("interact")
 	await _frames(3)
@@ -284,18 +288,10 @@ func _close() -> void:
 	_check(main.closeup == "", "close-up closed")
 
 func _hand_to(target: Vector2) -> void:
-	for i in range(600):
-		var d: Vector2 = target - main.closeup_hand
-		if d.length() < 5.0:
-			break
-		_hold_if("move_right", d.x > 3.0)
-		_hold_if("move_left", d.x < -3.0)
-		_hold_if("move_down", d.y > 3.0)
-		_hold_if("move_up", d.y < -3.0)
-		await process_frame
-	for a in ["move_right", "move_left", "move_down", "move_up"]:
-		Input.action_release(a)
-	await process_frame
+	# Since 2026-11-12 the hand follows the mouse (only when dialogue_needs_e, which tests turn off),
+	# so a test puts the hand where the mouse would be and waits a couple of frames.
+	main.closeup_hand = target
+	await _frames(2)
 
 func _hold_if(action: String, on: bool) -> void:
 	if on:

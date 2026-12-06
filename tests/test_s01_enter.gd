@@ -108,7 +108,7 @@ func _run() -> void:
 	# Opening day: everyone in the photo can be touched; the girl has the chalk.
 	await _walk_to_x(180.0)
 	await _press_e_expecting("EntrancePhoto")
-	_check(_says("剪彩"), "the opening-day photo, with the girl")
+	_check(_says("彩带"), "the opening-day photo, with the girl")
 	await _seconds(0.4)
 	await _shot("s01_6_photo_opening_day")
 	# A small puzzle inside the photo: no ribbon yet. The girl only stares at the guard's scissors.
@@ -123,20 +123,24 @@ func _run() -> void:
 	await _seconds(0.9)
 	await _shot("s01_6b_restorer_paints_the_ribbon")
 	await _seconds(0.7)
+	await _wait_anim()
 	_check(main.s01_restorer_dab and _says("彩带") and _says("颜料"), "the restorer paints the ribbon")
 	await _hand_to(Vector2(320, 300))
 	await _press("interact")
 	await _seconds(1.2)
+	await _wait_anim()
 	_check(main.s01_ribbon_cut, "now the guard cuts it")
 	await _hand_to(Vector2(424, 300))
 	await _press("interact")
 	await _seconds(1.1)
+	await _wait_anim()
 	_check(main.s01_visitors_turned and _says("什么也没有"), "the visitors turn round, faceless")
 	await _hand_to(Vector2(482, 304))
 	await _press("interact")
 	await _seconds(1.0)
 	await _shot("s01_6c_cleaner_over_the_roof")
 	await _seconds(1.2)
+	await _wait_anim()
 	_check(main.s01_cleaner_waved, "the cleaner grows over the roof and back")
 	await _hand_to(Vector2(205, 312))
 	await _press("interact")
@@ -226,17 +230,9 @@ func _close() -> void:
 
 ## Moves Graham's hand over the photo (its own space) with WASD.
 func _hand_to(target: Vector2) -> void:
-	for i in range(600):
-		var d: Vector2 = target - main.closeup_hand
-		if d.length() < 5.0:
-			break
-		_hold_if("move_right", d.x > 3.0)
-		_hold_if("move_left", d.x < -3.0)
-		_hold_if("move_down", d.y > 3.0)
-		_hold_if("move_up", d.y < -3.0)
-		await process_frame
-	for a in ["move_right", "move_left", "move_down", "move_up"]:
-		Input.action_release(a)
+	# Since 2026-11-12 the hand follows the mouse (only when dialogue_needs_e, which tests turn off),
+	# so a test puts the hand where the mouse would be and waits a couple of frames.
+	main.closeup_hand = target
 	await _frames(2)
 
 func _hold_if(action: String, on: bool) -> void:
@@ -292,6 +288,14 @@ func _check(condition: bool, label: String) -> void:
 func _frames(count: int) -> void:
 	for i in range(count):
 		await process_frame
+
+## The close-up animations got longer (dab 2.8 s, giant 2.0 s …): wait for the one playing to finish.
+func _wait_anim() -> void:
+	for i in range(400):
+		if main.closeup_anim == "":
+			break
+		await process_frame
+	await _frames(2)
 
 func _seconds(t: float) -> void:
 	await create_timer(t).timeout

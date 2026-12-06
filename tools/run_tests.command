@@ -8,6 +8,8 @@ LOG=.artifacts/test_log.txt
 mkdir -p .artifacts
 {
   echo "== $(date) =="
+  echo "== import (new .wav / .ttf assets need their .import files before headless runs) =="
+  "$G" --headless --path . --import 2>&1 | grep -E "ERROR" | grep -v "custom project font" || echo "import ok"
   echo "== parse check =="
   for s in scripts/*.gd; do "$G" --headless --path . --check-only --script "$s"; done 2>&1 | grep -E "SCRIPT ERROR|Parse Error|ERROR" || echo "no script errors"
   echo "== main scene 120 frames =="

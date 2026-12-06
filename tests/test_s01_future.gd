@@ -142,17 +142,9 @@ func _close() -> void:
 	_check(main.closeup == "", "close-up closed")
 
 func _hand_to(target: Vector2) -> void:
-	for i in range(600):
-		var d: Vector2 = target - main.closeup_hand
-		if d.length() < 5.0:
-			break
-		_hold_if("move_right", d.x > 3.0)
-		_hold_if("move_left", d.x < -3.0)
-		_hold_if("move_down", d.y > 3.0)
-		_hold_if("move_up", d.y < -3.0)
-		await process_frame
-	for a in ["move_right", "move_left", "move_down", "move_up"]:
-		Input.action_release(a)
+	# Since 2026-11-12 the hand follows the mouse (only when dialogue_needs_e, which tests turn off),
+	# so a test puts the hand where the mouse would be and waits a couple of frames.
+	main.closeup_hand = target
 	await _frames(2)
 
 func _hold_if(action: String, on: bool) -> void:

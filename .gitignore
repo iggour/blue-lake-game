@@ -4,3 +4,7 @@
 .artifacts/
 *.tmp
 art/raw/
+
+# never upload: scratch / things waiting for the user to delete
+_to_delete/
+art/ai_gen/**/_work/
